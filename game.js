@@ -29,13 +29,20 @@
     Object.freeze({
       id: 2,
       code: '02',
-      name: 'Crossfire',
-      difficulty: 'Standard',
+      name: 'Shifting Arena',
+      difficulty: 'Challenging',
       rating: 2,
-      timeLimit: 75,
+      timeLimit: 90,
+      shiftingArena: true,
+      enemyHpMult: 1.0,
+      enemySpeedMult: 1.12,
+      fireCooldownMult: 0.78,
+      projectileSpeedMult: 1.28,
+      projectileDamageMult: 1.05,
+      absorbObjective: 4,
       accent: '#2dd4bf',
       accentRgb: '45, 212, 191',
-      description: 'Dual-axis energy vectors demanding rhythmic positioning and focus.',
+      description: 'Moving platforms, shifting walls, dynamic obstacles, and faster enemy fire.',
     }),
     Object.freeze({
       id: 3,
@@ -179,7 +186,7 @@
    */
   const LEVEL_ENEMY_ROSTERS = Object.freeze({
     1: Object.freeze(['drone', 'drone']),
-    2: Object.freeze(['drone', 'sentinel', 'striker', 'drone']),
+    2: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'striker']),
     3: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'striker']),
     4: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'sentinel', 'striker']),
     5: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'sentinel', 'striker', 'striker']),
@@ -410,6 +417,8 @@
       player: createInitialPlayerState(),
       enemies: [],
       nextEnemyId: 1,
+      obstacles: [],
+      arenaDynamicTime: 0,
       projectiles: [],
       nextProjectileId: 1,
       vfx: {
@@ -485,7 +494,144 @@
     },
 
     /**
-     * Accurate circle-to-circle intersection test (ready for projectile absorption).
+     * Exact circle-vs-axis-aligned-rectangle collision resolution (for moving platforms & shifting walls).
+     * Projects out relative closing velocity so sliding along moving surfaces feels smooth,
+     * and handles the deep-overlap inside-rect fallback so fast walls can never trap an entity.
+     */
+    resolveCircleRect(entity, rect, bounceVelocity = false) {
+      const r = entity.radius;
+      const halfW = rect.w * 0.5;
+      const halfH = rect.h * 0.5;
+      const minX = rect.x - halfW;
+      const maxX = rect.x + halfW;
+      const minY = rect.y - halfH;
+      const maxY = rect.y + halfH;
+
+      const closestX = Math.max(minX, Math.min(entity.x, maxX));
+      const closestY = Math.max(minY, Math.min(entity.y, maxY));
+      let dx = entity.x - closestX;
+      let dy = entity.y - closestY;
+      const distSq = dx * dx + dy * dy;
+
+      if (distSq >= r * r) {
+        return { collided: false };
+      }
+
+      let nx = 0;
+      let ny = 0;
+      let penetration = 0;
+
+      if (distSq > 1e-6) {
+        const dist = Math.sqrt(distSq);
+        nx = dx / dist;
+        ny = dy / dist;
+        penetration = r - dist;
+      } else {
+        // Circle center is inside the rectangle — push out along the shortest axis.
+        const penLeft = entity.x - minX;
+        const penRight = maxX - entity.x;
+        const penTop = entity.y - minY;
+        const penBottom = maxY - entity.y;
+        const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+
+        if (minPen === penLeft) {
+          nx = -1;
+          penetration = penLeft + r;
+        } else if (minPen === penRight) {
+          nx = 1;
+          penetration = penRight + r;
+        } else if (minPen === penTop) {
+          ny = -1;
+          penetration = penTop + r;
+        } else {
+          ny = 1;
+          penetration = penBottom + r;
+        }
+      }
+
+      entity.x += nx * penetration;
+      entity.y += ny * penetration;
+
+      const rvx = entity.vx - (rect.vx || 0);
+      const rvy = entity.vy - (rect.vy || 0);
+      const vn = rvx * nx + rvy * ny;
+      if (vn < 0) {
+        if (bounceVelocity) {
+          entity.vx -= 2 * vn * nx;
+          entity.vy -= 2 * vn * ny;
+        } else {
+          entity.vx -= vn * nx;
+          entity.vy -= vn * ny;
+        }
+      }
+
+      return {
+        collided: true,
+        pointX: entity.x - nx * r,
+        pointY: entity.y - ny * r,
+        normalX: nx,
+        normalY: ny,
+        penetration,
+      };
+    },
+
+    /**
+     * Tests a single circle against a moving rectangular or circular obstacle without modifying state.
+     */
+    circleHitsObstacle(cx, cy, cr, obs) {
+      if (obs.shape === 'circle') {
+        const dx = cx - obs.x;
+        const dy = cy - obs.y;
+        const combined = cr + obs.radius;
+        const distSq = dx * dx + dy * dy;
+        if (distSq > combined * combined) return { hit: false };
+        const dist = Math.sqrt(distSq) || 1;
+        const nx = dx / dist;
+        const ny = dy / dist;
+        return {
+          hit: true,
+          normalX: nx,
+          normalY: ny,
+          pointX: obs.x + nx * obs.radius,
+          pointY: obs.y + ny * obs.radius,
+        };
+      }
+
+      const minX = obs.x - obs.w * 0.5;
+      const maxX = obs.x + obs.w * 0.5;
+      const minY = obs.y - obs.h * 0.5;
+      const maxY = obs.y + obs.h * 0.5;
+      const closestX = Math.max(minX, Math.min(cx, maxX));
+      const closestY = Math.max(minY, Math.min(cy, maxY));
+      const dx = cx - closestX;
+      const dy = cy - closestY;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > cr * cr) return { hit: false };
+
+      if (distSq > 1e-6) {
+        const dist = Math.sqrt(distSq);
+        return {
+          hit: true,
+          normalX: dx / dist,
+          normalY: dy / dist,
+          pointX: closestX,
+          pointY: closestY,
+        };
+      }
+
+      // Inside rect fallback normal.
+      const pl = Math.abs(cx - minX);
+      const pr = Math.abs(maxX - cx);
+      const pt = Math.abs(cy - minY);
+      const pb = Math.abs(maxY - cy);
+      const m = Math.min(pl, pr, pt, pb);
+      const nx = m === pl ? -1 : m === pr ? 1 : 0;
+      const ny = m === pt ? -1 : m === pb ? 1 : 0;
+      return { hit: true, normalX: nx, normalY: ny, pointX: cx, pointY: cy };
+    },
+
+    /**
+     * Exact circle-vs-chamfered-arena resolution helper.
      */
     circleIntersectsCircle(ax, ay, ar, bx, by, br) {
       const dx = bx - ax;
@@ -1216,10 +1362,13 @@
         }
       }
 
-      // Integrate position and resolve accurate chamfered arena boundary collisions.
+      // Integrate position and resolve accurate moving-geometry & chamfered-arena collisions.
       player.x += player.vx * dt;
       player.y += player.vy * dt;
 
+      if (state.obstacles.length > 0) {
+        ArenaGeometrySystem.resolveEntity(player, state.obstacles, arena);
+      }
       const collision = Collision.resolveCircleArena(player, arena);
       if (collision.collided) {
         player.contact.active = true;
@@ -2089,14 +2238,20 @@
         }
       }
 
-      // Keep enemies clear of the player hitbox and strictly inside the chamfered arena.
+      // Keep enemies clear of the player hitbox, moving arena geometry, and outer chamfered arena.
       for (let i = 0; i < enemies.length; i += 1) {
         const enemy = enemies[i];
         Collision.resolveCircleOverlap(enemy, player, 0.85, 2);
+        if (state.obstacles.length > 0) {
+          ArenaGeometrySystem.resolveEntity(enemy, state.obstacles, arena);
+        }
         Collision.resolveCircleArena(enemy, arena);
       }
 
-      // Ensure player wasn't nudged out of bounds by enemy separation.
+      // Ensure player wasn't nudged out of bounds or inside obstacles by enemy separation.
+      if (state.obstacles.length > 0) {
+        ArenaGeometrySystem.resolveEntity(player, state.obstacles, arena);
+      }
       Collision.resolveCircleArena(player, arena);
     },
   };
@@ -3040,7 +3195,54 @@
           }
         }
 
-        // 2. Exact chamfered arena containment (straight walls + 45-degree corner planes).
+        // 2a. Moving arena geometry collision (platforms, shifting walls & rotating obstacles).
+        // Sub-sample along segment (prev -> curr) so fast projectiles never tunnel through thin walls.
+        if (state.obstacles.length > 0) {
+          let obsHit = null;
+          let hitObs = null;
+          const segLen = Math.hypot(p.x - p.prevX, p.y - p.prevY);
+          const steps = Math.max(1, Math.min(8, Math.ceil(segLen / Math.max(3, p.radius * 0.8))));
+
+          for (let s = 1; s <= steps && !obsHit; s += 1) {
+            const frac = s / steps;
+            const sx = p.prevX + (p.x - p.prevX) * frac;
+            const sy = p.prevY + (p.y - p.prevY) * frac;
+
+            for (let k = 0; k < state.obstacles.length; k += 1) {
+              const obs = state.obstacles[k];
+              const res = Collision.circleHitsObstacle(sx, sy, p.radius, obs);
+              if (res.hit) {
+                obsHit = res;
+                hitObs = obs;
+                p.x = sx;
+                p.y = sy;
+                break;
+              }
+            }
+          }
+
+          if (obsHit && hitObs) {
+            hitObs.hitFlash = 1;
+            const nx = obsHit.normalX;
+            const ny = obsHit.normalY;
+            if (p.bouncesLeft > 0) {
+              p.bouncesLeft -= 1;
+              const dot = preVx * nx + preVy * ny;
+              p.vx = preVx - 2 * dot * nx;
+              p.vy = preVy - 2 * dot * ny;
+              p.angle = Math.atan2(p.vy, p.vx);
+              p.x += nx * (p.radius + 2);
+              p.y += ny * (p.radius + 2);
+              VfxSystem.wallImpact(state, obsHit.pointX, obsHit.pointY, nx, ny, p.accentRgb, true);
+            } else {
+              VfxSystem.wallImpact(state, obsHit.pointX, obsHit.pointY, nx, ny, p.accentRgb, false);
+              projectiles.splice(i, 1);
+              continue;
+            }
+          }
+        }
+
+        // 2b. Exact chamfered arena containment (straight walls + 45-degree corner planes).
         const wallHit = Collision.resolveCircleArena(p, arena);
         if (wallHit.collided) {
           if (p.bouncesLeft > 0) {
@@ -3197,6 +3399,391 @@
   };
 
   /**
+   * ArenaGeometrySystem module: manages dynamic Level 2 (Shifting Arena) moving platforms,
+   * shifting flank walls, and rotating energy pylon obstacles with exact velocity-aware physics.
+   */
+  const ArenaGeometrySystem = {
+    clear(state) {
+      state.obstacles = [];
+      state.arenaDynamicTime = 0;
+    },
+
+    buildForLevel(state) {
+      this.clear(state);
+      if (!state.selectedLevel.shiftingArena) return;
+
+      state.obstacles = [
+        // Horizontal moving platforms (smoothly sweeping left/right along glowing rails).
+        {
+          id: 'plat-upper',
+          kind: 'platform',
+          shape: 'rect',
+          baseRx: 0.5,
+          baseRy: 0.34,
+          ampRx: 0.2,
+          ampRy: 0,
+          speed: 0.85,
+          phase: 0,
+          wRatio: 0.19,
+          hPx: 18,
+          x: 0,
+          y: 0,
+          w: 120,
+          h: 18,
+          vx: 0,
+          vy: 0,
+          hitFlash: 0,
+          accent: '#2dd4bf',
+          accentRgb: '45, 212, 191',
+        },
+        {
+          id: 'plat-lower',
+          kind: 'platform',
+          shape: 'rect',
+          baseRx: 0.5,
+          baseRy: 0.65,
+          ampRx: 0.23,
+          ampRy: 0,
+          speed: 0.72,
+          phase: Math.PI,
+          wRatio: 0.21,
+          hPx: 18,
+          x: 0,
+          y: 0,
+          w: 132,
+          h: 18,
+          vx: 0,
+          vy: 0,
+          hitFlash: 0,
+          accent: '#38bdf8',
+          accentRgb: '56, 189, 248',
+        },
+        // Shifting vertical flank walls opening and closing side lanes in alternating rhythm.
+        {
+          id: 'wall-left',
+          kind: 'wall',
+          shape: 'rect',
+          baseRx: 0.19,
+          baseRy: 0.5,
+          ampRx: 0,
+          ampRy: 0.17,
+          speed: 0.95,
+          phase: 0,
+          wPx: 20,
+          hRatio: 0.22,
+          x: 0,
+          y: 0,
+          w: 20,
+          h: 100,
+          vx: 0,
+          vy: 0,
+          hitFlash: 0,
+          accent: '#f59e0b',
+          accentRgb: '245, 158, 11',
+        },
+        {
+          id: 'wall-right',
+          kind: 'wall',
+          shape: 'rect',
+          baseRx: 0.81,
+          baseRy: 0.5,
+          ampRx: 0,
+          ampRy: 0.17,
+          speed: 0.95,
+          phase: Math.PI,
+          wPx: 20,
+          hRatio: 0.22,
+          x: 0,
+          y: 0,
+          w: 20,
+          h: 100,
+          vx: 0,
+          vy: 0,
+          hitFlash: 0,
+          accent: '#f59e0b',
+          accentRgb: '245, 158, 11',
+        },
+        // Dynamic orbiting diamond pylon obstacles around the arena center.
+        {
+          id: 'pylon-a',
+          kind: 'obstacle',
+          shape: 'circle',
+          orbitRadiusRatio: 0.165,
+          orbitSpeed: 0.78,
+          phase: 0,
+          radius: 17,
+          spinAngle: 0,
+          x: 0,
+          y: 0,
+          vx: 0,
+          vy: 0,
+          hitFlash: 0,
+          accent: '#c084fc',
+          accentRgb: '192, 132, 252',
+        },
+        {
+          id: 'pylon-b',
+          kind: 'obstacle',
+          shape: 'circle',
+          orbitRadiusRatio: 0.165,
+          orbitSpeed: 0.78,
+          phase: Math.PI,
+          radius: 17,
+          spinAngle: 0,
+          x: 0,
+          y: 0,
+          vx: 0,
+          vy: 0,
+          hitFlash: 0,
+          accent: '#c084fc',
+          accentRgb: '192, 132, 252',
+        },
+      ];
+
+      this.syncPositions(state, 0);
+    },
+
+    syncPositions(state, dt) {
+      const { obstacles, arena } = state;
+      if (!obstacles.length) return;
+      const t = state.arenaDynamicTime;
+
+      for (let i = 0; i < obstacles.length; i += 1) {
+        const obs = obstacles[i];
+        const prevX = obs.x;
+        const prevY = obs.y;
+
+        if (obs.shape === 'rect') {
+          obs.w = obs.wPx ? Math.min(24, Math.max(14, obs.wPx)) : Math.min(210, Math.max(82, arena.width * obs.wRatio));
+          obs.h = obs.hPx ? Math.min(22, Math.max(14, obs.hPx)) : Math.min(165, Math.max(66, arena.height * obs.hRatio));
+          obs.x = arena.x + (obs.baseRx + Math.sin(t * obs.speed + obs.phase) * obs.ampRx) * arena.width;
+          obs.y = arena.y + (obs.baseRy + Math.sin(t * obs.speed + obs.phase) * obs.ampRy) * arena.height;
+
+          // Keep rail endpoints stored for rendering guides.
+          obs.railMinX = arena.x + (obs.baseRx - obs.ampRx) * arena.width;
+          obs.railMaxX = arena.x + (obs.baseRx + obs.ampRx) * arena.width;
+          obs.railMinY = arena.y + (obs.baseRy - obs.ampRy) * arena.height;
+          obs.railMaxY = arena.y + (obs.baseRy + obs.ampRy) * arena.height;
+        } else {
+          const orbitR = arena.minDimension * obs.orbitRadiusRatio;
+          const angle = t * obs.orbitSpeed + obs.phase;
+          obs.radius = Math.min(20, Math.max(13, Math.round(arena.minDimension * 0.032)));
+          obs.orbitR = orbitR;
+          obs.x = arena.centerX + Math.cos(angle) * orbitR;
+          obs.y = arena.centerY + Math.sin(angle) * orbitR;
+          obs.spinAngle = t * 2.2 + obs.phase;
+        }
+
+        if (dt > 1e-4) {
+          obs.vx = (obs.x - prevX) / dt;
+          obs.vy = (obs.y - prevY) / dt;
+        } else {
+          obs.vx = 0;
+          obs.vy = 0;
+        }
+
+        obs.hitFlash = Math.max(0, obs.hitFlash - 4.5 * dt);
+      }
+    },
+
+    update(state, dt) {
+      if (!state.obstacles.length) return;
+      if (!state.reducedMotion) {
+        state.arenaDynamicTime += dt;
+      }
+      this.syncPositions(state, dt);
+    },
+
+    /**
+     * Resolves an entity against every moving platform, shifting wall, and rotating obstacle.
+     * Runs 2 passes so pinched contacts resolve accurately alongside outer arena walls.
+     */
+    resolveEntity(entity, obstacles, arena) {
+      let anyHit = false;
+      for (let pass = 0; pass < 2; pass += 1) {
+        for (let i = 0; i < obstacles.length; i += 1) {
+          const obs = obstacles[i];
+          if (obs.shape === 'rect') {
+            const res = Collision.resolveCircleRect(entity, obs, false);
+            if (res.collided) {
+              anyHit = true;
+              // Gently impart surface push so moving platforms carry resting entities smoothly.
+              if (Math.abs(obs.vx) > 2) entity.vx += (obs.vx - entity.vx) * 0.08;
+              if (Math.abs(obs.vy) > 2) entity.vy += (obs.vy - entity.vy) * 0.08;
+            }
+          } else {
+            const dx = entity.x - obs.x;
+            const dy = entity.y - obs.y;
+            const minDist = entity.radius + obs.radius;
+            const distSq = dx * dx + dy * dy;
+            if (distSq < minDist * minDist) {
+              anyHit = true;
+              const dist = Math.sqrt(distSq) || 1;
+              const nx = dx / dist;
+              const ny = dy / dist;
+              const overlap = minDist - dist;
+              entity.x += nx * overlap;
+              entity.y += ny * overlap;
+
+              const rvx = entity.vx - obs.vx;
+              const rvy = entity.vy - obs.vy;
+              const vn = rvx * nx + rvy * ny;
+              if (vn < 0) {
+                entity.vx -= vn * nx;
+                entity.vy -= vn * ny;
+              }
+            }
+          }
+        }
+        Collision.resolveCircleArena(entity, arena);
+      }
+      return anyHit;
+    },
+  };
+
+  /**
+   * ArenaGeometryRenderer module: draws glowing guide rails, moving platforms,
+   * shifting flank walls with hazard chevrons, and rotating diamond pylon obstacles.
+   */
+  const ArenaGeometryRenderer = {
+    render(ctx, state) {
+      const { obstacles, arena } = state;
+      if (state.view !== 'arena' || !obstacles.length) return;
+
+      // 1. Subtle neon guide tracks under moving platforms & walls.
+      ctx.save();
+      for (let i = 0; i < obstacles.length; i += 1) {
+        const obs = obstacles[i];
+        if (obs.shape === 'rect') {
+          ctx.strokeStyle = `rgba(${obs.accentRgb}, 0.24)`;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([6, 8]);
+          ctx.beginPath();
+          ctx.moveTo(obs.railMinX, obs.railMinY);
+          ctx.lineTo(obs.railMaxX, obs.railMaxY);
+          ctx.stroke();
+
+          // End-cap rail nodes.
+          ctx.setLineDash([]);
+          ctx.fillStyle = `rgba(${obs.accentRgb}, 0.45)`;
+          ctx.beginPath();
+          ctx.arc(obs.railMinX, obs.railMinY, 3, 0, Math.PI * 2);
+          ctx.arc(obs.railMaxX, obs.railMaxY, 3, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (i === obstacles.findIndex((o) => o.shape === 'circle')) {
+          ctx.strokeStyle = `rgba(${obs.accentRgb}, 0.2)`;
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([5, 10]);
+          ctx.beginPath();
+          ctx.arc(arena.centerX, arena.centerY, obs.orbitR, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+
+      // 2. Solid armored moving platforms, shifting walls, and rotating pylons.
+      for (let i = 0; i < obstacles.length; i += 1) {
+        const obs = obstacles[i];
+        const flash = obs.hitFlash;
+
+        if (obs.shape === 'rect') {
+          const x = obs.x - obs.w * 0.5;
+          const y = obs.y - obs.h * 0.5;
+
+          ctx.save();
+          // Outer neon bloom.
+          ctx.shadowColor = `rgba(${obs.accentRgb}, ${(0.55 + flash * 0.45).toFixed(3)})`;
+          ctx.shadowBlur = 10 + flash * 12;
+
+          const grad = ctx.createLinearGradient(x, y, obs.kind === 'wall' ? x + obs.w : x, obs.kind === 'wall' ? y : y + obs.h);
+          grad.addColorStop(0, obs.kind === 'wall' ? '#2c1e0c' : '#0f2738');
+          grad.addColorStop(0.5, obs.kind === 'wall' ? '#1e140a' : '#132036');
+          grad.addColorStop(1, '#09101d');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.roundRect(x, y, obs.w, obs.h, 5);
+          ctx.fill();
+
+          ctx.strokeStyle = flash > 0.15 ? '#ffffff' : obs.accent;
+          ctx.lineWidth = 1.6 + flash * 1.2;
+          ctx.stroke();
+          ctx.restore();
+
+          // Internal glowing energy strip & directional tick marks.
+          ctx.save();
+          ctx.strokeStyle = `rgba(${obs.accentRgb}, ${(0.52 + flash * 0.4).toFixed(3)})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          if (obs.kind === 'platform') {
+            ctx.moveTo(x + 12, obs.y);
+            ctx.lineTo(x + obs.w - 12, obs.y);
+          } else {
+            ctx.moveTo(obs.x, y + 12);
+            ctx.lineTo(obs.x, y + obs.h - 12);
+          }
+          ctx.stroke();
+
+          // Center beacon dot.
+          ctx.fillStyle = flash > 0.15 ? '#ffffff' : obs.accent;
+          ctx.beginPath();
+          ctx.arc(obs.x, obs.y, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+
+          if (state.player.debugHitbox) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
+            ctx.lineWidth = 1.2;
+            ctx.setLineDash([4, 3]);
+            ctx.strokeRect(x, y, obs.w, obs.h);
+            ctx.restore();
+          }
+        } else {
+          // Rotating dynamic diamond energy pylon.
+          ctx.save();
+          ctx.translate(obs.x, obs.y);
+          ctx.rotate(obs.spinAngle);
+
+          ctx.shadowColor = `rgba(${obs.accentRgb}, ${(0.65 + flash * 0.35).toFixed(3)})`;
+          ctx.shadowBlur = 12 + flash * 12;
+
+          ctx.beginPath();
+          for (let k = 0; k < 6; k += 1) {
+            const a = k * (Math.PI / 3);
+            const px = Math.cos(a) * obs.radius;
+            const py = Math.sin(a) * obs.radius;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.fillStyle = '#25143b';
+          ctx.fill();
+          ctx.strokeStyle = flash > 0.15 ? '#ffffff' : obs.accent;
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+
+          ctx.fillStyle = flash > 0.15 ? '#ffffff' : '#e9d5ff';
+          ctx.beginPath();
+          ctx.arc(0, 0, obs.radius * 0.34, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+
+          if (state.player.debugHitbox) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
+            ctx.lineWidth = 1.2;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.arc(obs.x, obs.y, obs.radius, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+    },
+  };
+
+  /**
    * Viewport module: manages responsive sizing, DPR scaling, and arena bounds.
    */
   const Viewport = {
@@ -3259,6 +3846,7 @@
       state.viewport.dpr = dpr;
       state.arena = this.computeArenaBounds(width, height);
 
+      ArenaGeometrySystem.syncPositions(state, 0);
       PlayerSystem.syncToResize(state, prevArena);
       EnemySystem.syncToResize(state, prevArena);
       ProjectileSystem.syncToResize(state, prevArena);
@@ -3718,6 +4306,7 @@
 
       this.drawContainmentRings(ctx, state);
       this.drawCenterReticle(ctx, state);
+      ArenaGeometryRenderer.render(ctx, state);
       EnemyRenderer.render(ctx, state);
       ProjectileRenderer.render(ctx, state);
       PlayerRenderer.render(ctx, state);
@@ -3775,6 +4364,7 @@
         }
       }
 
+      ArenaGeometrySystem.update(state, dt);
       PlayerSystem.update(state, input, dt);
       EnemySystem.update(state, dt);
       ProjectileSystem.update(state, dt);
@@ -4376,6 +4966,7 @@
       this.lastTutorialStep = -1;
       ProjectileSystem.clear(this.engine.state);
       VfxSystem.clear(this.engine.state);
+      ArenaGeometrySystem.buildForLevel(this.engine.state);
       PlayerSystem.spawnAtBottomCenter(this.engine.state);
       EnemySystem.spawnWaveForLevel(this.engine.state);
       this.engine.state.levelTargetCount = this.engine.state.enemies.length;
@@ -4404,6 +4995,7 @@
       this.engine.state.outcomeTimer = 0;
       ProjectileSystem.clear(this.engine.state);
       VfxSystem.clear(this.engine.state);
+      ArenaGeometrySystem.clear(this.engine.state);
       this.engine.input.setEnabled(false);
 
       this.elements.arenaHeader?.classList.add('is-hidden');
@@ -4631,6 +5223,9 @@
         list: () => engine.state.projectiles.map((p) => ({ ...p, trail: p.trail.slice() })),
         clear: () => ProjectileSystem.clear(engine.state),
         spawn: (options) => ProjectileSystem.spawn(engine.state, options),
+      }),
+      obstacles: Object.freeze({
+        list: () => engine.state.obstacles.map((o) => ({ ...o })),
       }),
       player: Object.freeze({
         getState: () => ({
