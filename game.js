@@ -21,6 +21,7 @@
       projectileDamageMult: 0.45,
       leadFactorMult: 0,
       trainingEnergyValue: 15,
+      absorbObjective: 2,
       accent: '#38bdf8',
       accentRgb: '56, 189, 248',
       description: 'Low-hazard arena with 2 basic drones, slow bolts, and guided SPACE / E prompts.',
@@ -393,6 +394,8 @@
       score: 0,
       bestScore: savedBest,
       defeatedCount: 0,
+      levelTargetCount: 0,
+      levelSummary: null,
       damageVignette: 0,
       selectedLevel: defaultLevel,
       elapsed: 0,
@@ -1855,6 +1858,49 @@
     },
 
     /**
+     * Computes end-of-level bonus score breakdown (absorb, time, objective, flawless)
+     * and adds it to the player's score & persisted best score.
+     */
+    finalizeVictoryBonuses(state) {
+      const baseScore = state.score;
+      const absorbed = state.player.absorbedCount;
+      const absorbTarget = state.selectedLevel.absorbObjective || 2;
+      const secsLeft = Math.max(0, Math.floor(state.timeRemaining));
+
+      const absorbBonus = absorbed * 50;
+      const timeBonus = secsLeft * 5;
+      const objectiveComplete = absorbed >= absorbTarget;
+      const objectiveBonus = objectiveComplete ? 100 : 0;
+      const flawlessBonus = state.player.hitsTaken === 0 ? 150 : 0;
+      const bonusTotal = absorbBonus + timeBonus + objectiveBonus + flawlessBonus;
+
+      state.score = baseScore + bonusTotal;
+      if (state.score > state.bestScore) {
+        state.bestScore = state.score;
+        try {
+          window.localStorage?.setItem('projectile_absorb_best_score', String(state.bestScore));
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+
+      state.levelSummary = {
+        baseScore,
+        absorbed,
+        absorbTarget,
+        absorbBonus,
+        secsLeft,
+        timeBonus,
+        objectiveComplete,
+        objectiveBonus,
+        flawlessBonus,
+        bonusTotal,
+        totalScore: state.score,
+      };
+      return state.levelSummary;
+    },
+
+    /**
      * Applies damage to an enemy entity, triggers destruction animation on 0 HP,
      * awards score points, and updates victory tracking.
      */
@@ -1887,6 +1933,7 @@
         VfxSystem.spawnText(state, enemy.x, enemy.y - enemy.radius - 20, `+${points}`, '#fde047');
 
         if (state.enemies.length === 0 && state.combatStatus === 'playing') {
+          this.finalizeVictoryBonuses(state);
           state.combatStatus = 'victory';
           state.outcomeTimer = 0.85;
         }
@@ -3769,6 +3816,12 @@
         tutDot1: document.getElementById('tut-dot-1'),
         tutDot2: document.getElementById('tut-dot-2'),
         tutDot3: document.getElementById('tut-dot-3'),
+        tutObjAbsorb: document.getElementById('tut-obj-absorb'),
+        tutObjAbsorbVal: document.getElementById('tut-obj-absorb-val'),
+        tutObjDefeat: document.getElementById('tut-obj-defeat'),
+        tutObjDefeatVal: document.getElementById('tut-obj-defeat-val'),
+        tutProgressTrack: document.getElementById('tut-progress-track'),
+        tutProgressFill: document.getElementById('tut-progress-fill'),
         hudLevelValue: document.getElementById('hud-level-value'),
         hudLevelName: document.getElementById('hud-level-name'),
         hudTimerBox: document.getElementById('hud-timer-box'),
@@ -3806,7 +3859,20 @@
         outcomeAbsorbed: document.getElementById('outcome-absorbed'),
         btnOutcomeMenu: document.getElementById('btn-outcome-menu'),
         btnOutcomeRetry: document.getElementById('btn-outcome-retry'),
+        btnOutcomeRetryLabel: document.getElementById('btn-outcome-retry-label'),
         btnOutcomeNext: document.getElementById('btn-outcome-next'),
+        btnOutcomeNextLabel: document.getElementById('btn-outcome-next-label'),
+        outcomeBreakdown: document.getElementById('outcome-breakdown'),
+        bdBase: document.getElementById('bd-base'),
+        bdAbsorbLabel: document.getElementById('bd-absorb-label'),
+        bdAbsorb: document.getElementById('bd-absorb'),
+        bdTimeLabel: document.getElementById('bd-time-label'),
+        bdTime: document.getElementById('bd-time'),
+        bdObjectiveRow: document.getElementById('bd-objective-row'),
+        bdObjective: document.getElementById('bd-objective'),
+        bdFlawlessRow: document.getElementById('bd-flawless-row'),
+        bdFlawless: document.getElementById('bd-flawless'),
+        bdBonusTotal: document.getElementById('bd-bonus-total'),
         levelModal: document.getElementById('level-modal'),
         levelGrid: document.getElementById('level-grid'),
         modalSummary: document.getElementById('modal-selection-summary'),
@@ -3948,6 +4014,34 @@
       }
 
       const { player } = state;
+      const absorbTarget = state.selectedLevel.absorbObjective || 2;
+      const defeatTarget = Math.max(1, state.levelTargetCount || 2);
+      const absorbDone = Math.min(absorbTarget, player.absorbedCount);
+      const defeatDone = Math.min(defeatTarget, state.defeatedCount);
+      const progressPct = Math.round(
+        ((absorbDone / absorbTarget + defeatDone / defeatTarget) / 2) * 100
+      );
+
+      // Update live objective chips & progress bar every change.
+      if (this.elements.tutObjAbsorbVal) {
+        this.elements.tutObjAbsorbVal.textContent = `${absorbDone} / ${absorbTarget}`;
+      }
+      if (this.elements.tutObjAbsorb) {
+        this.elements.tutObjAbsorb.classList.toggle('is-done', player.absorbedCount >= absorbTarget);
+      }
+      if (this.elements.tutObjDefeatVal) {
+        this.elements.tutObjDefeatVal.textContent = `${defeatDone} / ${defeatTarget}`;
+      }
+      if (this.elements.tutObjDefeat) {
+        this.elements.tutObjDefeat.classList.toggle('is-done', state.defeatedCount >= defeatTarget);
+      }
+      if (this.elements.tutProgressFill) {
+        this.elements.tutProgressFill.style.width = `${progressPct}%`;
+      }
+      if (this.elements.tutProgressTrack) {
+        this.elements.tutProgressTrack.setAttribute('aria-valuenow', String(progressPct));
+      }
+
       let step = 1;
       if (!player.hasAbsorbed) {
         step = 1;
@@ -3960,7 +4054,7 @@
       }
 
       const remaining = state.enemies.length;
-      const stateKey = step * 10 + remaining;
+      const stateKey = step * 1000 + remaining * 100 + absorbDone * 10 + defeatDone;
       if (this.lastTutorialStep === stateKey) return;
       this.lastTutorialStep = stateKey;
 
@@ -4011,29 +4105,37 @@
     showOutcomeModal(status) {
       const state = this.engine.state;
       const isVictory = status === 'victory';
-      const hasNext = isVictory && state.selectedLevel.id < LEVELS.length;
+      const curLevel = state.selectedLevel;
+      const hasNext = isVictory && curLevel.id < LEVELS.length;
+      const nextLevel = hasNext ? LEVELS.find((l) => l.id === curLevel.id + 1) : null;
+      const summary = state.levelSummary;
 
       if (this.elements.outcomeCard) {
         this.elements.outcomeCard.classList.toggle('is-defeat', !isVictory);
       }
       if (this.elements.outcomeKicker) {
         this.elements.outcomeKicker.textContent = isVictory
-          ? `Sector ${state.selectedLevel.code} Cleared`
-          : `Sector ${state.selectedLevel.code} Failed`;
+          ? `Level ${curLevel.code} · ${curLevel.name}`
+          : `Level ${curLevel.code} Failed`;
       }
       if (this.elements.outcomeTitle) {
         this.elements.outcomeTitle.textContent = isVictory
-          ? 'Victory'
+          ? 'Level Complete'
           : state.defeatReason === 'timeout'
           ? 'Time Expired'
           : 'Core Offline';
       }
       if (this.elements.outcomeSubtitle) {
-        this.elements.outcomeSubtitle.textContent = isVictory
-          ? 'All hostile signatures neutralized.'
-          : state.defeatReason === 'timeout'
-          ? 'Countdown reached zero before the sector was cleared.'
-          : 'Hull integrity depleted. Reinitialize to try again.';
+        if (isVictory) {
+          this.elements.outcomeSubtitle.textContent = nextLevel
+            ? `Objectives cleared. Ready for Level ${nextLevel.id}: ${nextLevel.name}!`
+            : 'All sectors conquered. Peak containment achieved!';
+        } else {
+          this.elements.outcomeSubtitle.textContent =
+            state.defeatReason === 'timeout'
+              ? 'Countdown reached zero before the level was cleared.'
+              : 'Hull integrity depleted. Reinitialize to try again.';
+        }
       }
       if (this.elements.outcomeScore) {
         this.elements.outcomeScore.textContent = String(state.score);
@@ -4047,8 +4149,46 @@
       if (this.elements.outcomeAbsorbed) {
         this.elements.outcomeAbsorbed.textContent = String(state.player.absorbedCount);
       }
+
+      // Render detailed bonus score breakdown on victory.
+      if (this.elements.outcomeBreakdown) {
+        this.elements.outcomeBreakdown.hidden = !(isVictory && summary);
+      }
+      if (isVictory && summary) {
+        if (this.elements.bdBase) this.elements.bdBase.textContent = String(summary.baseScore);
+        if (this.elements.bdAbsorbLabel) {
+          this.elements.bdAbsorbLabel.textContent = `Absorb Bonus (${summary.absorbed}×50)`;
+        }
+        if (this.elements.bdAbsorb) this.elements.bdAbsorb.textContent = `+${summary.absorbBonus}`;
+        if (this.elements.bdTimeLabel) {
+          this.elements.bdTimeLabel.textContent = `Time Bonus (${summary.secsLeft}s×5)`;
+        }
+        if (this.elements.bdTime) this.elements.bdTime.textContent = `+${summary.timeBonus}`;
+        if (this.elements.bdObjectiveRow) {
+          this.elements.bdObjectiveRow.hidden = !summary.objectiveComplete;
+        }
+        if (this.elements.bdObjective) {
+          this.elements.bdObjective.textContent = `+${summary.objectiveBonus}`;
+        }
+        if (this.elements.bdFlawlessRow) {
+          this.elements.bdFlawlessRow.hidden = summary.flawlessBonus <= 0;
+        }
+        if (this.elements.bdFlawless) {
+          this.elements.bdFlawless.textContent = `+${summary.flawlessBonus}`;
+        }
+        if (this.elements.bdBonusTotal) {
+          this.elements.bdBonusTotal.textContent = `+${summary.bonusTotal}`;
+        }
+      }
+
+      if (this.elements.btnOutcomeRetryLabel) {
+        this.elements.btnOutcomeRetryLabel.textContent = `Replay Level ${curLevel.id}`;
+      }
       if (this.elements.btnOutcomeNext) {
         this.elements.btnOutcomeNext.hidden = !hasNext;
+      }
+      if (this.elements.btnOutcomeNextLabel && nextLevel) {
+        this.elements.btnOutcomeNextLabel.textContent = `Continue to Level ${nextLevel.id}`;
       }
 
       this.openModal(this.elements.outcomeModal);
@@ -4230,6 +4370,7 @@
       this.engine.state.outcomeTimer = 0;
       this.engine.state.score = 0;
       this.engine.state.defeatedCount = 0;
+      this.engine.state.levelSummary = null;
       this.engine.state.damageVignette = 0;
       this.lastScoreSeen = 0;
       this.lastTutorialStep = -1;
@@ -4237,6 +4378,7 @@
       VfxSystem.clear(this.engine.state);
       PlayerSystem.spawnAtBottomCenter(this.engine.state);
       EnemySystem.spawnWaveForLevel(this.engine.state);
+      this.engine.state.levelTargetCount = this.engine.state.enemies.length;
       this.syncCombatHud(true);
       this.engine.input.setEnabled(true);
 
@@ -4509,7 +4651,9 @@
           score: engine.state.score,
           bestScore: engine.state.bestScore,
           defeatedCount: engine.state.defeatedCount,
+          levelTargetCount: engine.state.levelTargetCount,
           timeRemaining: engine.state.timeRemaining,
+          levelSummary: engine.state.levelSummary ? { ...engine.state.levelSummary } : null,
         }),
         setTimeRemaining: (seconds) => {
           engine.state.timeRemaining = Math.max(0, seconds);

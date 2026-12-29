@@ -99,6 +99,21 @@
       <p class="tutorial-message" id="tutorial-message">
         Hold <span class="tut-key key-absorb">SPACE</span> to raise your shield and absorb incoming slow bolts.
       </p>
+      <div class="tutorial-objectives" id="tutorial-objectives" aria-label="Level 1 Objectives">
+        <div class="tut-obj-chip" id="tut-obj-absorb">
+          <span class="tut-obj-check" aria-hidden="true"></span>
+          <span>Absorb</span>
+          <strong id="tut-obj-absorb-val">0 / 2</strong>
+        </div>
+        <div class="tut-obj-chip" id="tut-obj-defeat">
+          <span class="tut-obj-check" aria-hidden="true"></span>
+          <span>Defeat</span>
+          <strong id="tut-obj-defeat-val">0 / 2</strong>
+        </div>
+      </div>
+      <div class="tutorial-progress-track" aria-label="Objective progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="tut-progress-track">
+        <div class="tutorial-progress-fill" id="tut-progress-fill"></div>
+      </div>
     </div>
 
     <!-- Bottom Neon Controls Dock (visible after Start Game) -->
@@ -363,7 +378,7 @@
 
         <div class="outcome-stats">
           <div class="stat-tile">
-            <span class="stat-label">Score</span>
+            <span class="stat-label">Total Score</span>
             <strong class="stat-value accent-gold" id="outcome-score">0</strong>
           </div>
           <div class="stat-tile">
@@ -380,16 +395,43 @@
           </div>
         </div>
 
+        <div class="outcome-breakdown" id="outcome-breakdown" hidden>
+          <div class="breakdown-row">
+            <span>Base Combat Score</span>
+            <strong id="bd-base">0</strong>
+          </div>
+          <div class="breakdown-row">
+            <span id="bd-absorb-label">Absorb Bonus</span>
+            <strong class="accent-teal" id="bd-absorb">+0</strong>
+          </div>
+          <div class="breakdown-row">
+            <span id="bd-time-label">Time Bonus</span>
+            <strong class="accent-teal" id="bd-time">+0</strong>
+          </div>
+          <div class="breakdown-row" id="bd-objective-row">
+            <span>Objective Bonus</span>
+            <strong class="accent-gold" id="bd-objective">+0</strong>
+          </div>
+          <div class="breakdown-row" id="bd-flawless-row">
+            <span>No-Damage Bonus</span>
+            <strong class="accent-gold" id="bd-flawless">+0</strong>
+          </div>
+          <div class="breakdown-row breakdown-total">
+            <span>Bonus Total</span>
+            <strong class="accent-gold" id="bd-bonus-total">+0</strong>
+          </div>
+        </div>
+
         <div class="outcome-actions">
           <button type="button" class="chip-btn chip-btn-lg" id="btn-outcome-menu">Main Menu</button>
           <button type="button" class="cyber-btn cyber-btn-secondary outcome-btn" id="btn-outcome-retry">
             <span class="btn-sheen" aria-hidden="true"></span>
-            <span class="btn-content">Retry Sector</span>
+            <span class="btn-content" id="btn-outcome-retry-label">Replay Level 1</span>
           </button>
           <button type="button" class="cyber-btn cyber-btn-primary cyber-btn-compact" id="btn-outcome-next" hidden>
             <span class="btn-bg" aria-hidden="true"></span>
             <span class="btn-sheen" aria-hidden="true"></span>
-            <span class="btn-content">Next Sector</span>
+            <span class="btn-content" id="btn-outcome-next-label">Continue to Level 2</span>
           </button>
         </div>
       </div>
