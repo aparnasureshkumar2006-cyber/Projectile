@@ -1443,6 +1443,9 @@
       player.contact.alpha = 0;
       player.contact.walls = [];
 
+      if (state.obstacles.length > 0) {
+        ArenaGeometrySystem.resolveEntity(player, state.obstacles, arena);
+      }
       Collision.resolveCircleArena(player, arena);
     },
 
@@ -1461,6 +1464,9 @@
       player.x = arena.x + Math.min(Math.max(relX, 0), 1) * arena.width;
       player.y = arena.y + Math.min(Math.max(relY, 0), 1) * arena.height;
 
+      if (state.obstacles.length > 0) {
+        ArenaGeometrySystem.resolveEntity(player, state.obstacles, arena);
+      }
       Collision.resolveCircleArena(player, arena);
     },
 
@@ -1550,7 +1556,9 @@
      */
     releaseEnergy(state) {
       const { player } = state;
-      if (state.view !== 'arena' || !player.alive) return { released: false, reason: 'not-in-arena' };
+      if (state.view !== 'arena' || !player.alive || state.combatStatus !== 'playing' || state.pausedByModal) {
+        return { released: false, reason: 'not-in-arena' };
+      }
       if (player.releaseCooldownTimer > 0) return { released: false, reason: 'cooldown' };
 
       // Guard: prevent release when energy is empty and give crisp visual feedback.
@@ -1643,7 +1651,13 @@
      */
     absorbProjectile(state, projectile, impactX, impactY) {
       const { player } = state;
+      const wasEmpty = player.storedEnergy <= 0;
       const result = this.addStoredEnergy(state, projectile);
+
+      // Clear empty-press debounce so releasing right after absorbing feels instant.
+      if (wasEmpty && player.storedEnergy > 0) {
+        player.releaseCooldownTimer = 0;
+      }
 
       player.hasAbsorbed = true;
       player.absorbFlash = 1;
@@ -1721,7 +1735,7 @@
 
     update(state, input, dt) {
       const { player, arena } = state;
-      if (state.view !== 'arena' || !player.alive) {
+      if (state.view !== 'arena' || !player.alive || state.combatStatus !== 'playing') {
         return;
       }
 
@@ -2549,6 +2563,9 @@
           enemy.y = arena.y + Math.min(Math.max(relY, 0), 1) * arena.height;
         }
 
+        if (state.obstacles.length > 0) {
+          ArenaGeometrySystem.resolveEntity(enemy, state.obstacles, arena);
+        }
         Collision.resolveCircleArena(enemy, arena);
       }
     },
@@ -2756,7 +2773,7 @@
     },
 
     update(state, dt) {
-      if (state.view !== 'arena' || !state.enemies.length) return;
+      if (state.view !== 'arena' || !state.enemies.length || state.combatStatus !== 'playing') return;
 
       const { enemies, player, arena } = state;
       const { spawnFadeDuration, hitFlashDecay, separationPadding } = CONFIG.enemies;
@@ -3112,7 +3129,7 @@
       if (state.view !== 'arena' || !state.enemies.length) return;
 
       // Subtle target lock-on reticle on the nearest enemy when player has stored energy to release.
-      if (state.player.storedEnergy > 0 && state.enemies.length > 0) {
+      if (state.combatStatus === 'playing' && state.player.storedEnergy > 0 && state.enemies.length > 0) {
         const nearest = PlayerSystem.findNearestEnemy(state, state.player.x, state.player.y);
         if (nearest) {
           const isFull = state.player.storedEnergy >= state.player.maxEnergy;
@@ -3755,7 +3772,7 @@
     },
 
     update(state, dt) {
-      if (state.view !== 'arena' || !state.projectiles.length) return;
+      if (state.view !== 'arena' || !state.projectiles.length || state.combatStatus !== 'playing') return;
 
       const { projectiles, player, arena } = state;
       const trailCap = state.reducedMotion ? 3 : CONFIG.projectiles.trailLength;
@@ -3938,10 +3955,14 @@
           }
         }
 
-        // Record trail node & emit subtle ember spark behind player-released energy blasts.
-        p.trail.push({ x: p.x, y: p.y });
-        if (p.trail.length > trailCap) {
-          p.trail.shift();
+        // Record trail node using pooled object reuse (zero steady-state GC allocation).
+        if (p.trail.length >= trailCap) {
+          const reused = p.trail.shift();
+          reused.x = p.x;
+          reused.y = p.y;
+          p.trail.push(reused);
+        } else {
+          p.trail.push({ x: p.x, y: p.y });
         }
         if (p.faction === 'player' && !state.reducedMotion && Math.random() < 0.45) {
           VfxSystem.spawnBurst(state, p.x, p.y, p.accentRgb, 1, 16, 48, p.angle + Math.PI, 0.9, 0.22);
@@ -5154,7 +5175,6 @@
         hudAbsorbState: document.getElementById('hud-absorb-state'),
         hudCtrlRelease: document.getElementById('hud-ctrl-release'),
         hudReleaseState: document.getElementById('hud-release-state'),
-        arenaStatus: document.getElementById('arena-status'),
         menuSelectedLevel: document.getElementById('menu-selected-level'),
         energyHud: document.getElementById('energy-hud'),
         hudEnergyValue: document.getElementById('hud-energy-value'),
@@ -5233,6 +5253,8 @@
       this.syncCombatHud(true);
       this.bindEvents();
       this.lastHudKey = '';
+      this.lastCombatKey = '';
+      this.lastChallengeKey = '';
       this.lastTutorialStep = -1;
       this.lastScoreSeen = 0;
       this.scorePopTimeout = 0;
@@ -5242,121 +5264,133 @@
       const state = this.engine.state;
       const { player } = state;
       const isInvuln = player.invulnTimer > 0 && player.alive;
+      const hpCeil = Math.ceil(player.hp);
       const hpPct = player.maxHp > 0 ? Math.max(0, Math.min(100, (player.hp / player.maxHp) * 100)) : 0;
-
-      if (this.elements.hudHpValue) {
-        this.elements.hudHpValue.textContent = `${Math.ceil(player.hp)} / ${player.maxHp}`;
-      }
-      if (this.elements.hudHpPct) {
-        this.elements.hudHpPct.textContent = `${Math.round(hpPct)}%`;
-      }
-      if (this.elements.hudHpFill) {
-        this.elements.hudHpFill.style.width = `${hpPct.toFixed(1)}%`;
-      }
-      if (this.elements.hudHpTrack) {
-        this.elements.hudHpTrack.setAttribute('aria-valuenow', String(Math.ceil(player.hp)));
-      }
-      if (this.elements.hudInvulnTag) {
-        this.elements.hudInvulnTag.hidden = !isInvuln;
-      }
-      if (this.elements.hpHud) {
-        this.elements.hpHud.classList.toggle('is-low', hpPct <= 30);
-        this.elements.hpHud.classList.toggle('is-mid', hpPct > 30 && hpPct <= 60);
-        this.elements.hpHud.classList.toggle('is-invuln', isInvuln);
-      }
-
-      // Countdown Timer (MM:SS) with warning & critical visual states.
       const totalSec = Math.max(0, Math.ceil(state.timeRemaining));
-      const mins = Math.floor(totalSec / 60);
-      const secs = totalSec % 60;
-      const timerText = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-      const isWarning = totalSec <= 20 && totalSec > 10;
-      const isCritical = totalSec <= 10;
+      const isDenied = player.emptyFlash > 0.12;
+      const hasEnergy = player.storedEnergy > 0;
+      const isFull = player.storedEnergy >= player.maxEnergy;
+      const combatKey = `${hpCeil}|${player.maxHp}|${isInvuln ? 1 : 0}|${totalSec}|${state.combatStatus}|${state.defeatReason || ''}|${state.score}|${state.bestScore}|${player.shieldActive ? 1 : 0}|${hasEnergy ? 1 : 0}|${isFull ? 1 : 0}|${isDenied ? 1 : 0}`;
 
-      if (this.elements.hudTimerValue) {
-        this.elements.hudTimerValue.textContent = timerText;
-      }
-      if (this.elements.hudTimerBox) {
-        this.elements.hudTimerBox.classList.toggle('is-warning', isWarning);
-        this.elements.hudTimerBox.classList.toggle('is-critical', isCritical);
-      }
-      if (this.elements.hudTimerState) {
-        const isStopped = state.combatStatus === 'victory' || (state.combatStatus === 'ended' && state.defeatReason === null);
-        this.elements.hudTimerState.textContent =
-          totalSec === 0
-            ? 'FAILED'
-            : isStopped && state.player.alive
-            ? 'STOPPED'
-            : isCritical
-            ? 'CRITICAL'
-            : isWarning
-            ? 'HURRY'
-            : 'ACTIVE';
+      if (force || this.lastCombatKey !== combatKey) {
+        this.lastCombatKey = combatKey;
+
+        if (this.elements.hudHpValue) {
+          this.elements.hudHpValue.textContent = `${hpCeil} / ${player.maxHp}`;
+        }
+        if (this.elements.hudHpPct) {
+          this.elements.hudHpPct.textContent = `${Math.round(hpPct)}%`;
+        }
+        if (this.elements.hudHpFill) {
+          this.elements.hudHpFill.style.width = `${hpPct.toFixed(1)}%`;
+        }
+        if (this.elements.hudHpTrack) {
+          this.elements.hudHpTrack.setAttribute('aria-valuenow', String(hpCeil));
+        }
+        if (this.elements.hudInvulnTag) {
+          this.elements.hudInvulnTag.hidden = !isInvuln;
+        }
+        if (this.elements.hpHud) {
+          this.elements.hpHud.classList.toggle('is-low', hpPct <= 30);
+          this.elements.hpHud.classList.toggle('is-mid', hpPct > 30 && hpPct <= 60);
+          this.elements.hpHud.classList.toggle('is-invuln', isInvuln);
+        }
+
+        // Countdown Timer (MM:SS) with warning & critical visual states.
+        const mins = Math.floor(totalSec / 60);
+        const secs = totalSec % 60;
+        const timerText = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+        const isWarning = totalSec <= 20 && totalSec > 10;
+        const isCritical = totalSec <= 10;
+
+        if (this.elements.hudTimerValue) {
+          this.elements.hudTimerValue.textContent = timerText;
+        }
+        if (this.elements.hudTimerBox) {
+          this.elements.hudTimerBox.classList.toggle('is-warning', isWarning);
+          this.elements.hudTimerBox.classList.toggle('is-critical', isCritical);
+        }
+        if (this.elements.hudTimerState) {
+          const isStopped = state.combatStatus === 'victory' || (state.combatStatus === 'ended' && state.defeatReason === null);
+          this.elements.hudTimerState.textContent =
+            totalSec === 0
+              ? 'FAILED'
+              : isStopped && state.player.alive
+              ? 'STOPPED'
+              : isCritical
+              ? 'CRITICAL'
+              : isWarning
+              ? 'HURRY'
+              : 'ACTIVE';
+        }
+
+        // Score & Best readout.
+        if (this.elements.hudScoreValue) {
+          this.elements.hudScoreValue.textContent = String(state.score);
+          if (state.score > this.lastScoreSeen) {
+            this.lastScoreSeen = state.score;
+            this.elements.hudScoreValue.classList.add('is-pop');
+            if (this.scorePopTimeout) window.clearTimeout(this.scorePopTimeout);
+            this.scorePopTimeout = window.setTimeout(() => {
+              this.elements.hudScoreValue?.classList.remove('is-pop');
+              this.scorePopTimeout = 0;
+            }, 180);
+          }
+        }
+        if (this.elements.hudBestValue) {
+          this.elements.hudBestValue.textContent = String(state.bestScore);
+        }
+
+        // Reactive Controls Dock: SPACE (Absorb) & E (Release).
+        if (this.elements.hudCtrlAbsorb) {
+          this.elements.hudCtrlAbsorb.classList.toggle('is-active', player.shieldActive);
+        }
+        if (this.elements.hudAbsorbState) {
+          this.elements.hudAbsorbState.textContent = player.shieldActive ? 'Active' : 'Hold';
+        }
+        if (this.elements.hudCtrlRelease) {
+          this.elements.hudCtrlRelease.classList.toggle('is-empty', !hasEnergy);
+          this.elements.hudCtrlRelease.classList.toggle('is-ready', hasEnergy && !isFull);
+          this.elements.hudCtrlRelease.classList.toggle('is-overcharged', isFull);
+          this.elements.hudCtrlRelease.classList.toggle('is-denied', isDenied);
+        }
+        if (this.elements.hudReleaseState) {
+          this.elements.hudReleaseState.textContent =
+            isDenied
+              ? 'No EN'
+              : isFull
+              ? 'Max!'
+              : hasEnergy
+              ? 'Ready'
+              : 'Empty';
+        }
       }
 
       // Prominent Level 2 Countdown Challenge Banner (tenths-of-a-second clock + draining bar).
-      this.syncChallengeTimer(state);
-
-      // Score & Best readout.
-      if (this.elements.hudScoreValue) {
-        this.elements.hudScoreValue.textContent = String(state.score);
-        if (state.score > this.lastScoreSeen) {
-          this.lastScoreSeen = state.score;
-          this.elements.hudScoreValue.classList.add('is-pop');
-          if (this.scorePopTimeout) window.clearTimeout(this.scorePopTimeout);
-          this.scorePopTimeout = window.setTimeout(() => {
-            this.elements.hudScoreValue?.classList.remove('is-pop');
-          }, 180);
-        }
-      }
-      if (this.elements.hudBestValue) {
-        this.elements.hudBestValue.textContent = String(state.bestScore);
-      }
-
-      // Reactive Controls Dock: SPACE (Absorb) & E (Release).
-      if (this.elements.hudCtrlAbsorb) {
-        this.elements.hudCtrlAbsorb.classList.toggle('is-active', player.shieldActive);
-      }
-      if (this.elements.hudAbsorbState) {
-        this.elements.hudAbsorbState.textContent = player.shieldActive ? 'Active' : 'Hold';
-      }
-      if (this.elements.hudCtrlRelease) {
-        const hasEnergy = player.storedEnergy > 0;
-        const isFull = player.storedEnergy >= player.maxEnergy;
-        this.elements.hudCtrlRelease.classList.toggle('is-empty', !hasEnergy);
-        this.elements.hudCtrlRelease.classList.toggle('is-ready', hasEnergy && !isFull);
-        this.elements.hudCtrlRelease.classList.toggle('is-overcharged', isFull);
-        this.elements.hudCtrlRelease.classList.toggle('is-denied', player.emptyFlash > 0.12);
-      }
-      if (this.elements.hudReleaseState) {
-        this.elements.hudReleaseState.textContent =
-          player.emptyFlash > 0.12
-            ? 'No EN'
-            : player.storedEnergy >= player.maxEnergy
-            ? 'Max!'
-            : player.storedEnergy > 0
-            ? 'Ready'
-            : 'Empty';
-      }
-
+      this.syncChallengeTimer(state, force);
       this.syncTutorialBanner();
       this.syncEnergyHud(force);
     }
 
-    syncChallengeTimer(state) {
+    syncChallengeTimer(state, force = false) {
       const box = this.elements.challengeTimer;
       if (!box) return;
 
       const visible = state.view === 'arena' && Boolean(state.selectedLevel.countdownChallenge);
+      const rem = Math.max(0, state.timeRemaining);
+      const tenthsTotal = Math.floor(rem * 10);
+      const key = `${visible ? 1 : 0}|${tenthsTotal}|${state.combatStatus}|${state.defeatReason || ''}`;
+      if (!force && this.lastChallengeKey === key) return;
+      this.lastChallengeKey = key;
+
       box.classList.toggle('is-hidden', !visible);
       box.setAttribute('aria-hidden', String(!visible));
       if (!visible) return;
 
       const limit = Math.max(1, state.selectedLevel.timeLimit);
-      const rem = Math.max(0, state.timeRemaining);
       const mins = Math.floor(rem / 60);
       const secs = Math.floor(rem % 60);
-      const tenths = Math.floor((rem - Math.floor(rem)) * 10);
+      const tenths = tenthsTotal % 10;
       const formatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
       const pct = Math.max(0, Math.min(100, (rem / limit) * 100));
 
@@ -5790,9 +5824,6 @@
       if (this.elements.menuSelectedLevel) {
         this.elements.menuSelectedLevel.textContent = label;
       }
-      if (this.elements.arenaStatus) {
-        this.elements.arenaStatus.textContent = `LVL ${label}`;
-      }
       if (this.elements.hudLevelValue) {
         this.elements.hudLevelValue.textContent = level.code;
       }
@@ -5898,7 +5929,17 @@
       this.engine.state.levelSummary = null;
       this.engine.state.damageVignette = 0;
       this.engine.state.transitionFlash = this.engine.state.reducedMotion ? 0 : 0.75;
+      this.engine.state.lastTimestamp = 0;
+      this.engine.input.reset();
+      if (this.scorePopTimeout) {
+        window.clearTimeout(this.scorePopTimeout);
+        this.scorePopTimeout = 0;
+      }
+      this.elements.hudScoreValue?.classList.remove('is-pop');
       this.lastScoreSeen = 0;
+      this.lastCombatKey = '';
+      this.lastChallengeKey = '';
+      this.lastHudKey = '';
       this.lastTutorialStep = -1;
       ProjectileSystem.clear(this.engine.state);
       VfxSystem.clear(this.engine.state);
@@ -5955,6 +5996,14 @@
       this.elements.tutorialBanner?.setAttribute('aria-hidden', 'true');
       this.elements.challengeTimer?.classList.add('is-hidden');
       this.elements.challengeTimer?.setAttribute('aria-hidden', 'true');
+      if (this.scorePopTimeout) {
+        window.clearTimeout(this.scorePopTimeout);
+        this.scorePopTimeout = 0;
+      }
+      this.elements.hudScoreValue?.classList.remove('is-pop');
+      this.lastCombatKey = '';
+      this.lastChallengeKey = '';
+      this.lastHudKey = '';
       this.lastTutorialStep = -1;
 
       this.elements.menuOverlay?.classList.add('is-open');
@@ -6088,6 +6137,10 @@
     }
 
     destroy() {
+      if (this.scorePopTimeout) {
+        window.clearTimeout(this.scorePopTimeout);
+        this.scorePopTimeout = 0;
+      }
       this.elements.menuPanel?.removeEventListener('pointermove', this.handlePanelPointerMove);
       document.removeEventListener('keydown', this.handleKeyDown);
     }
@@ -6122,14 +6175,15 @@
       });
       this.input.setEnabled(false);
 
-      // Unlock Web Audio seamlessly on first user gesture.
-      const unlockOnce = () => {
+      // Unlock Web Audio seamlessly on first user gesture (stored for clean teardown).
+      this.unlockOnce = () => {
         AudioEngine.unlock();
-        window.removeEventListener('pointerdown', unlockOnce);
-        window.removeEventListener('keydown', unlockOnce);
+        window.removeEventListener('pointerdown', this.unlockOnce);
+        window.removeEventListener('keydown', this.unlockOnce);
+        this.unlockOnce = null;
       };
-      window.addEventListener('pointerdown', unlockOnce, { once: true });
-      window.addEventListener('keydown', unlockOnce, { once: true });
+      window.addEventListener('pointerdown', this.unlockOnce, { once: true });
+      window.addEventListener('keydown', this.unlockOnce, { once: true });
       this.ui.init();
       this.handleResize();
 
@@ -6168,6 +6222,7 @@
 
     handleFrame(timestamp) {
       if (!this.state.running) return;
+      this.state.frameId = 0;
 
       if (this.state.lastTimestamp === 0) {
         this.state.lastTimestamp = timestamp;
@@ -6194,18 +6249,24 @@
       this.ui.syncCombatHud();
       this.renderer.render(this.ctx, this.state);
 
-      this.state.frameId = window.requestAnimationFrame(this.handleFrame);
+      if (this.state.running && !this.state.frameId) {
+        this.state.frameId = window.requestAnimationFrame(this.handleFrame);
+      }
     }
 
     start() {
       if (this.state.running) return;
+      if (this.state.frameId) {
+        window.cancelAnimationFrame(this.state.frameId);
+        this.state.frameId = 0;
+      }
       this.state.running = true;
       this.state.lastTimestamp = 0;
       this.state.frameId = window.requestAnimationFrame(this.handleFrame);
     }
 
     stop() {
-      if (!this.state.running) return;
+      if (!this.state.running && !this.state.frameId) return;
       this.state.running = false;
       if (this.state.frameId) {
         window.cancelAnimationFrame(this.state.frameId);
@@ -6218,6 +6279,11 @@
       this.input.destroy();
       this.ui.destroy();
       AudioEngine.destroy();
+      if (this.unlockOnce) {
+        window.removeEventListener('pointerdown', this.unlockOnce);
+        window.removeEventListener('keydown', this.unlockOnce);
+        this.unlockOnce = null;
+      }
       if (this.resizeObserver) {
         this.resizeObserver.disconnect();
         this.resizeObserver = null;
@@ -6232,6 +6298,11 @@
   }
 
   function bootstrap() {
+    // Prevent duplicate engine instances & overlapping rAF loops.
+    if (window.ProjectileAbsorb?.engine) {
+      window.ProjectileAbsorb.engine.destroy();
+    }
+
     const canvas = document.getElementById('game-canvas');
     const stage = document.getElementById('canvas-stage');
 
