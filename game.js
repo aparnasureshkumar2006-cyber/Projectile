@@ -209,6 +209,11 @@
       maxEnergy: 100,
       maxOrbs: 8,
       absorbFlashDecay: 3.4,
+      releaseCooldown: 0.22,
+      releaseSpeed: 540,
+      releaseHomingRate: 5.2,
+      releaseRadius: 8.5,
+      overchargeDamageMult: 1.35,
     }),
     enemies: Object.freeze({
       hpScalePerLevel: 0.15,
@@ -313,6 +318,10 @@
       sparkTimer: 0,
       absorbedCount: 0,
       hasAbsorbed: false,
+      hasReleased: false,
+      releaseCooldownTimer: 0,
+      emptyFlash: 0,
+      releasedCount: 0,
       absorbFlash: 0,
       absorbAngle: 0,
       absorbRgb: '56, 189, 248',
@@ -608,6 +617,7 @@
         right: false,
         shield: false,
       };
+      this.onReleaseCallback = null;
       this.enabled = true;
 
       this.handleKeyDown = this.handleKeyDown.bind(this);
@@ -650,7 +660,19 @@
       return null;
     }
 
+    setReleaseHandler(callback) {
+      this.onReleaseCallback = callback;
+    }
+
     handleKeyDown(event) {
+      if ((event.code === 'KeyE' || event.key.toLowerCase() === 'e') && !event.repeat) {
+        if (this.enabled && this.state.view === 'arena' && typeof this.onReleaseCallback === 'function') {
+          event.preventDefault();
+          this.onReleaseCallback();
+        }
+        return;
+      }
+
       const action = this.mapEventToAction(event);
       if (!action) return;
 
@@ -756,6 +778,10 @@
       player.sparkTimer = 0;
       player.absorbedCount = 0;
       player.hasAbsorbed = false;
+      player.hasReleased = false;
+      player.releaseCooldownTimer = 0;
+      player.emptyFlash = 0;
+      player.releasedCount = 0;
       player.absorbFlash = 0;
       player.energyPulse = 0;
       player.contact.active = false;
@@ -844,6 +870,109 @@
       return spend;
     },
 
+    findNearestEnemy(state, x, y) {
+      const { enemies } = state;
+      let nearest = null;
+      let bestDistSq = Infinity;
+
+      for (let i = 0; i < enemies.length; i += 1) {
+        const e = enemies[i];
+        const dx = e.x - x;
+        const dy = e.y - y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq < bestDistSq) {
+          bestDistSq = distSq;
+          nearest = e;
+        }
+      }
+
+      return nearest;
+    },
+
+    /**
+     * Releases a stored energy orb projectile toward the nearest enemy (E key).
+     * Strictly prevents launching when stored energy is empty.
+     */
+    releaseEnergy(state) {
+      const { player } = state;
+      if (state.view !== 'arena') return { released: false, reason: 'not-in-arena' };
+      if (player.releaseCooldownTimer > 0) return { released: false, reason: 'cooldown' };
+
+      // Guard: prevent release when energy is empty and give crisp visual feedback.
+      if (player.storedEnergy <= 0) {
+        player.emptyFlash = 1;
+        player.releaseCooldownTimer = 0.16;
+        VfxSystem.spawnText(state, player.x, player.y - player.radius - 16, 'NO ENERGY', '#f87171');
+        VfxSystem.spawnRing(state, player.x, player.y, player.radius * 0.7, player.radius * 1.45, '248, 113, 113', 0.22, 1.5);
+        return { released: false, reason: 'empty', storedEnergy: 0 };
+      }
+
+      const wasFull = player.storedEnergy >= player.maxEnergy;
+      const orb = player.energyOrbs.length > 0 ? player.energyOrbs.pop() : null;
+      const energyCost = orb ? Math.min(player.storedEnergy, orb.value) : Math.min(player.storedEnergy, 15);
+      player.storedEnergy = Math.max(0, player.storedEnergy - energyCost);
+
+      // Keep orb slots synced with remaining energy.
+      const maxRemainingOrbs = Math.ceil((player.storedEnergy / player.maxEnergy) * player.maxOrbs);
+      while (player.energyOrbs.length > maxRemainingOrbs) {
+        player.energyOrbs.pop();
+      }
+
+      player.energyIntensity = this.computeEnergyIntensity(player);
+      player.releaseCooldownTimer = CONFIG.player.releaseCooldown;
+      player.hasReleased = true;
+      player.releasedCount += 1;
+      player.energyPulse = 1;
+
+      const target = this.findNearestEnemy(state, player.x, player.y);
+      const launchAngle = target
+        ? Math.atan2(target.y - player.y, target.x - player.x)
+        : -Math.PI * 0.5;
+
+      const baseDamage = Math.round(15 + energyCost * 1.1);
+      const damage = wasFull
+        ? Math.round(baseDamage * CONFIG.player.overchargeDamageMult)
+        : baseDamage;
+      const accent = wasFull ? '#fde047' : orb ? orb.accent : '#38bdf8';
+      const accentRgb = wasFull ? '253, 224, 71' : orb ? orb.accentRgb : '56, 189, 248';
+
+      const muzzleX = player.x + Math.cos(launchAngle) * (player.radius + 8);
+      const muzzleY = player.y + Math.sin(launchAngle) * (player.radius + 8);
+
+      const projectile = ProjectileSystem.spawn(state, {
+        faction: 'player',
+        ownerId: 'player',
+        style: 'release',
+        x: muzzleX,
+        y: muzzleY,
+        angle: launchAngle,
+        speed: CONFIG.player.releaseSpeed,
+        radius: wasFull ? CONFIG.player.releaseRadius + 2 : CONFIG.player.releaseRadius,
+        accent,
+        accentRgb,
+        energyValue: energyCost,
+        damage,
+        overcharged: wasFull,
+        targetId: target ? target.id : null,
+        homingRate: CONFIG.player.releaseHomingRate,
+        bouncesLeft: 0,
+        maxLifetime: 4.5,
+      });
+
+      VfxSystem.muzzleFlash(state, muzzleX, muzzleY, launchAngle, accentRgb);
+      VfxSystem.spawnRing(state, player.x, player.y, player.radius * 0.85, player.radius * 2.1, accentRgb, 0.24, 2);
+
+      return {
+        released: true,
+        energySpent: energyCost,
+        remainingEnergy: player.storedEnergy,
+        damage,
+        overcharged: wasFull,
+        targetId: target ? target.id : null,
+        projectileId: projectile.id,
+      };
+    },
+
     /**
      * Absorbs an incoming energy projectile while the shield is active,
      * increments stored energy, adds a glowing orbiting orb, and triggers absorption VFX.
@@ -899,6 +1028,8 @@
       player.hitFlash = Math.max(0, player.hitFlash - 4.8 * dt);
       player.absorbFlash = Math.max(0, player.absorbFlash - CONFIG.player.absorbFlashDecay * dt);
       player.energyPulse = Math.max(0, player.energyPulse - 3.6 * dt);
+      player.emptyFlash = Math.max(0, player.emptyFlash - 3.8 * dt);
+      player.releaseCooldownTimer = Math.max(0, player.releaseCooldownTimer - dt);
 
       // Update stored energy orb orbit, smooth materialization, and intensity-driven charge sparks.
       player.energyIntensity = this.computeEnergyIntensity(player);
@@ -2040,6 +2171,27 @@
     render(ctx, state) {
       if (state.view !== 'arena' || !state.enemies.length) return;
 
+      // Subtle target lock-on reticle on the nearest enemy when player has stored energy to release.
+      if (state.player.storedEnergy > 0 && state.enemies.length > 0) {
+        const nearest = PlayerSystem.findNearestEnemy(state, state.player.x, state.player.y);
+        if (nearest) {
+          const isFull = state.player.storedEnergy >= state.player.maxEnergy;
+          const lockR = nearest.radius + 10 + Math.sin(state.ambientTime * 6) * 2;
+          ctx.save();
+          ctx.translate(nearest.x, nearest.y);
+          ctx.rotate(state.ambientTime * 1.1);
+          ctx.strokeStyle = isFull ? 'rgba(253, 224, 71, 0.78)' : 'rgba(45, 212, 191, 0.68)';
+          ctx.lineWidth = 1.5;
+          for (let i = 0; i < 4; i += 1) {
+            const a = i * (Math.PI * 0.5);
+            ctx.beginPath();
+            ctx.arc(0, 0, lockR, a + 0.28, a + 0.78);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
       for (let i = 0; i < state.enemies.length; i += 1) {
         const enemy = state.enemies[i];
         const type = ENEMY_TYPES[enemy.typeId] || ENEMY_TYPES.drone;
@@ -2244,6 +2396,25 @@
       this.addShake(state, CONFIG.vfx.playerHitShake);
     },
 
+    energyExplosion(state, x, y, rgb, damage, defeated, overcharged) {
+      const scale = defeated ? 1.48 : overcharged ? 1.24 : 1;
+
+      // Multi-layered glowing explosion shockwaves.
+      this.spawnRing(state, x, y, 6, 46 * scale, rgb, 0.38, 3.2);
+      this.spawnRing(state, x, y, 3, 30 * scale, '255, 255, 255', 0.22, 2.2);
+      if (defeated) {
+        this.spawnRing(state, x, y, 10, 68, '253, 224, 71', 0.46, 2.6);
+      }
+
+      // Dense radiant spark & ember burst.
+      this.spawnBurst(state, x, y, rgb, Math.round(18 * scale), 90, 320 * scale, 0, Math.PI * 2, 0.5);
+      this.spawnBurst(state, x, y, '255, 255, 255', Math.round(8 * scale), 65, 210, 0, Math.PI * 2, 0.28);
+
+      const label = defeated ? `-${damage} KO` : `-${damage}`;
+      this.spawnText(state, x, y - 18, label, defeated ? '#fde047' : '#ffffff');
+      this.addShake(state, defeated ? 7.5 : overcharged ? 5.6 : 4.2);
+    },
+
     update(state, dt) {
       const { particles, rings, texts } = state.vfx;
 
@@ -2361,6 +2532,7 @@
 
       const proj = {
         id: state.nextProjectileId,
+        faction: options.faction || 'enemy',
         ownerId: options.ownerId ?? null,
         style: options.style || 'bolt',
         x: options.x,
@@ -2375,6 +2547,10 @@
         accent: options.accent || '#38bdf8',
         accentRgb: options.accentRgb || '56, 189, 248',
         energyValue: options.energyValue ?? 10,
+        damage: options.damage ?? 0,
+        overcharged: Boolean(options.overcharged),
+        targetId: options.targetId ?? null,
+        homingRate: options.homingRate ?? 0,
         age: 0,
         maxLifetime: options.maxLifetime || CONFIG.projectiles.maxLifetime,
         bouncesLeft: options.bouncesLeft ?? 0,
@@ -2483,45 +2659,101 @@
         p.prevX = p.x;
         p.prevY = p.y;
 
+        // Gentle smart homing for player-released energy projectiles toward nearby enemies.
+        if (p.faction === 'player' && p.homingRate > 0 && state.enemies.length > 0) {
+          let target = p.targetId !== null ? state.enemies.find((e) => e.id === p.targetId) : null;
+          if (!target) {
+            target = PlayerSystem.findNearestEnemy(state, p.x, p.y);
+            p.targetId = target ? target.id : null;
+          }
+          if (target) {
+            const desiredAngle = Math.atan2(target.y - p.y, target.x - p.x);
+            p.angle = lerpAngle(p.angle, desiredAngle, p.homingRate * dt);
+            p.vx = Math.cos(p.angle) * p.speed;
+            p.vy = Math.sin(p.angle) * p.speed;
+          }
+        }
+
         p.x += p.vx * dt;
         p.y += p.vy * dt;
 
-        // 1a. Absorption Shield check (ONLY allowed while SPACE shield is active).
-        if (player.shieldActive) {
-          const shieldHit = Collision.segmentIntersectsCircle(
+        // Player-released projectiles target enemies only and trigger glowing explosions on impact.
+        if (p.faction === 'player') {
+          let hitEnemy = null;
+          let hitPointX = p.x;
+          let hitPointY = p.y;
+
+          for (let j = 0; j < state.enemies.length; j += 1) {
+            const enemy = state.enemies[j];
+            const test = Collision.segmentIntersectsCircle(
+              p.prevX,
+              p.prevY,
+              p.x,
+              p.y,
+              enemy.x,
+              enemy.y,
+              enemy.radius + p.radius
+            );
+            if (test.hit) {
+              hitEnemy = enemy;
+              hitPointX = test.pointX;
+              hitPointY = test.pointY;
+              break;
+            }
+          }
+
+          if (hitEnemy) {
+            const dmgResult = EnemySystem.damageEnemy(state, hitEnemy.id, p.damage);
+            VfxSystem.energyExplosion(
+              state,
+              hitPointX,
+              hitPointY,
+              p.accentRgb,
+              p.damage,
+              Boolean(dmgResult && dmgResult.defeated),
+              p.overcharged
+            );
+            projectiles.splice(i, 1);
+            continue;
+          }
+        } else {
+          // 1a. Absorption Shield check (ONLY allowed while SPACE shield is active).
+          if (player.shieldActive) {
+            const shieldHit = Collision.segmentIntersectsCircle(
+              p.prevX,
+              p.prevY,
+              p.x,
+              p.y,
+              player.x,
+              player.y,
+              player.shieldRadius + p.radius
+            );
+
+            if (shieldHit.hit) {
+              PlayerSystem.absorbProjectile(state, p, shieldHit.pointX, shieldHit.pointY);
+              projectiles.splice(i, 1);
+              continue;
+            }
+          }
+
+          // 1b. Direct player hitbox collision (when shield is inactive).
+          const hitTest = Collision.segmentIntersectsCircle(
             p.prevX,
             p.prevY,
             p.x,
             p.y,
             player.x,
             player.y,
-            player.shieldRadius + p.radius
+            player.radius + p.radius
           );
 
-          if (shieldHit.hit) {
-            PlayerSystem.absorbProjectile(state, p, shieldHit.pointX, shieldHit.pointY);
+          if (hitTest.hit) {
+            player.hitFlash = 1;
+            player.hitsTaken += 1;
+            VfxSystem.playerHit(state, hitTest.pointX, hitTest.pointY, p.accentRgb);
             projectiles.splice(i, 1);
             continue;
           }
-        }
-
-        // 1b. Direct player hitbox collision (when shield is inactive).
-        const hitTest = Collision.segmentIntersectsCircle(
-          p.prevX,
-          p.prevY,
-          p.x,
-          p.y,
-          player.x,
-          player.y,
-          player.radius + p.radius
-        );
-
-        if (hitTest.hit) {
-          player.hitFlash = 1;
-          player.hitsTaken += 1;
-          VfxSystem.playerHit(state, hitTest.pointX, hitTest.pointY, p.accentRgb);
-          projectiles.splice(i, 1);
-          continue;
         }
 
         // 2. Exact chamfered arena containment (straight walls + 45-degree corner planes).
@@ -2593,7 +2825,30 @@
         ctx.arc(0, 0, haloR, 0, Math.PI * 2);
         ctx.fill();
 
-        if (p.style === 'orb') {
+        if (p.style === 'release') {
+          // Player-released stored energy blast with glowing outer flare and spinning energy arc.
+          ctx.save();
+          ctx.rotate(state.ambientTime * 8);
+          ctx.strokeStyle = p.overcharged ? 'rgba(253, 224, 71, 0.92)' : 'rgba(224, 242, 254, 0.85)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(0, 0, p.radius * 1.45, 0.2, Math.PI * 0.95);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(0, 0, p.radius * 1.45, Math.PI + 0.2, Math.PI * 1.95);
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.fillStyle = p.accent;
+          ctx.beginPath();
+          ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(0, 0, p.radius * 0.56, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (p.style === 'orb') {
           // Sentinel plasma orb with rotating highlight ring feel.
           ctx.fillStyle = p.accent;
           ctx.beginPath();
@@ -3156,10 +3411,13 @@
         ctx.textBaseline = 'bottom';
         if (!player.hasMoved) {
           ctx.fillStyle = `rgba(${state.selectedLevel.accentRgb}, 0.65)`;
-          ctx.fillText('WASD / ARROWS MOVE · HOLD SPACE SHIELD', centerX, y + height - 12);
+          ctx.fillText('WASD MOVE · SPACE SHIELD · E RELEASE', centerX, y + height - 12);
         } else if (!player.hasAbsorbed) {
           ctx.fillStyle = 'rgba(45, 212, 191, 0.78)';
           ctx.fillText('HOLD SPACE TO ABSORB PROJECTILES', centerX, y + height - 12);
+        } else if (player.storedEnergy > 0 && !player.hasReleased) {
+          ctx.fillStyle = player.storedEnergy >= player.maxEnergy ? '#fde047' : '#5eead4';
+          ctx.fillText('PRESS E TO RELEASE ENERGY', centerX, y + height - 12);
         }
       }
 
@@ -3559,6 +3817,9 @@
     init() {
       this.state.reducedMotion = this.motionQuery.matches;
       this.input.init();
+      this.input.setReleaseHandler(() => {
+        PlayerSystem.releaseEnergy(this.state);
+      });
       this.input.setEnabled(false);
       this.ui.init();
       this.handleResize();
@@ -3682,6 +3943,7 @@
         setShield: (active) => {
           engine.input.keys.shield = Boolean(active);
         },
+        releaseEnergy: () => PlayerSystem.releaseEnergy(engine.state),
         consumeEnergy: (amount) => PlayerSystem.consumeStoredEnergy(engine.state.player, amount),
       }),
       setDebugHitbox(enabled) {
