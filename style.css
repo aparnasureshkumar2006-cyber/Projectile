@@ -402,6 +402,174 @@ body {
   font-size: 0.66rem;
 }
 
+.hud-icon-actions {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.hud-icon-btn {
+  pointer-events: auto;
+  width: 34px;
+  padding: 0;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hud-icon-btn .icon-vol-off {
+  display: none;
+}
+
+.hud-icon-btn.is-muted {
+  border-color: rgba(248, 113, 113, 0.62);
+  color: #fda4af;
+}
+
+.hud-icon-btn.is-muted .icon-vol-on {
+  display: none;
+}
+
+.hud-icon-btn.is-muted .icon-vol-off {
+  display: block;
+}
+
+.footer-audio-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: rgba(125, 211, 252, 0.85);
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+  padding: 2px 4px;
+  transition: color 0.2s ease, text-shadow 0.2s ease;
+}
+
+.footer-audio-btn:hover {
+  color: #ffffff;
+  text-shadow: 0 0 10px rgba(56, 189, 248, 0.75);
+}
+
+.footer-audio-btn.is-muted {
+  color: #fda4af;
+}
+
+/* Audio Settings Modal */
+.audio-modal-card {
+  width: min(100%, 440px);
+}
+
+.audio-controls-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.audio-mute-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(6, 12, 26, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+}
+
+.audio-row-title {
+  display: block;
+  font-size: 0.82rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f8fafc;
+}
+
+.audio-row-desc {
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.audio-toggle-btn {
+  flex-shrink: 0;
+  min-width: 102px;
+  border-color: rgba(45, 212, 191, 0.62);
+  color: #99f6e4;
+}
+
+.audio-toggle-btn.is-muted {
+  border-color: rgba(248, 113, 113, 0.72);
+  background: rgba(127, 29, 29, 0.35);
+  color: #fecaca;
+}
+
+.audio-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.audio-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #cbd5e1;
+}
+
+.audio-slider-head strong {
+  color: #38bdf8;
+  font-variant-numeric: tabular-nums;
+}
+
+.neon-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(15, 27, 54, 0.95);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  outline: none;
+  cursor: pointer;
+}
+
+.neon-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #38bdf8;
+  border: 2px solid #e0f2fe;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.9);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.neon-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.16);
+}
+
+.neon-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #38bdf8;
+  border: 2px solid #e0f2fe;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.9);
+  cursor: pointer;
+}
+
 /* Energy Storage HUD */
 .energy-hud {
   flex: 1 1 auto;

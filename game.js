@@ -323,6 +323,414 @@
   const SQRT2_INV = Math.SQRT1_2;
 
   /**
+   * AudioEngine module: zero-dependency procedural Web Audio synthesizer for
+   * futuristic synthwave background music and crisp combat/UI sound effects.
+   * Persists mute & volume preferences in localStorage and safely handles headless/blocked autoplay.
+   */
+  const AudioEngine = (() => {
+    const STORAGE_KEY = 'projectile_absorb_audio_v1';
+    const DEFAULT_SETTINGS = {
+      muted: false,
+      master: 0.7,
+      music: 0.45,
+      sfx: 0.85,
+    };
+
+    // Atmospheric A-minor synthwave chord roots & arpeggio frequencies (Hz).
+    const CHORD_BASS = [55.0, 43.65, 65.41, 49.0]; // A1, F1, C2, G1
+    const CHORD_ARP = [
+      [220.0, 261.63, 329.63, 440.0], // Am
+      [174.61, 220.0, 261.63, 349.23], // F
+      [261.63, 329.63, 392.0, 523.25], // C
+      [196.0, 246.94, 293.66, 392.0], // G
+    ];
+
+    function loadSettings() {
+      try {
+        const raw = window.localStorage?.getItem(STORAGE_KEY);
+        if (!raw) return { ...DEFAULT_SETTINGS };
+        const parsed = JSON.parse(raw);
+        return {
+          muted: Boolean(parsed.muted),
+          master: clamp01(parsed.master ?? DEFAULT_SETTINGS.master),
+          music: clamp01(parsed.music ?? DEFAULT_SETTINGS.music),
+          sfx: clamp01(parsed.sfx ?? DEFAULT_SETTINGS.sfx),
+        };
+      } catch {
+        return { ...DEFAULT_SETTINGS };
+      }
+    }
+
+    function clamp01(v) {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+    }
+
+    class SynthAudio {
+      constructor() {
+        this.settings = loadSettings();
+        this.ctx = null;
+        this.masterGain = null;
+        this.musicGain = null;
+        this.sfxGain = null;
+        this.noiseBuffer = null;
+        this.unlocked = false;
+        this.musicTimer = 0;
+        this.stepIndex = 0;
+        this.musicMode = 'menu'; // 'menu' | 'training' | 'combat'
+      }
+
+      saveSettings() {
+        try {
+          window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(this.settings));
+        } catch {
+          // Ignore storage errors in sandboxed contexts.
+        }
+      }
+
+      ensureContext() {
+        if (this.ctx) return this.ctx;
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+
+        try {
+          this.ctx = new AudioCtx();
+          this.masterGain = this.ctx.createGain();
+          this.musicGain = this.ctx.createGain();
+          this.sfxGain = this.ctx.createGain();
+
+          this.musicGain.connect(this.masterGain);
+          this.sfxGain.connect(this.masterGain);
+          this.masterGain.connect(this.ctx.destination);
+
+          this.buildNoiseBuffer();
+          this.applyGains();
+          return this.ctx;
+        } catch {
+          return null;
+        }
+      }
+
+      buildNoiseBuffer() {
+        if (!this.ctx) return;
+        const length = Math.floor(this.ctx.sampleRate * 0.6);
+        const buffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < length; i += 1) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        this.noiseBuffer = buffer;
+      }
+
+      applyGains() {
+        if (!this.ctx || !this.masterGain || !this.musicGain || !this.sfxGain) return;
+        const now = this.ctx.currentTime;
+        const masterTarget = this.settings.muted ? 0 : this.settings.master;
+        this.masterGain.gain.setTargetAtTime(masterTarget, now, 0.02);
+        this.musicGain.gain.setTargetAtTime(this.settings.music * 0.6, now, 0.02);
+        this.sfxGain.gain.setTargetAtTime(this.settings.sfx * 0.85, now, 0.02);
+      }
+
+      unlock() {
+        const ctx = this.ensureContext();
+        if (!ctx) return false;
+        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+          ctx.resume().catch(() => {});
+        }
+        if (!this.unlocked) {
+          this.unlocked = true;
+          this.startMusic(this.musicMode);
+        }
+        return true;
+      }
+
+      setMuted(muted) {
+        this.settings.muted = Boolean(muted);
+        this.applyGains();
+        this.saveSettings();
+      }
+
+      toggleMute() {
+        this.setMuted(!this.settings.muted);
+        return this.settings.muted;
+      }
+
+      setVolume(channel, value) {
+        if (channel !== 'master' && channel !== 'music' && channel !== 'sfx') return;
+        this.settings[channel] = clamp01(value);
+        if (channel === 'master' && this.settings.master > 0 && this.settings.muted) {
+          this.settings.muted = false;
+        }
+        this.applyGains();
+        this.saveSettings();
+      }
+
+      setMusicMode(mode) {
+        if (this.musicMode === mode) return;
+        this.musicMode = mode;
+        if (this.musicTimer) {
+          this.startMusic(mode);
+        }
+      }
+
+      startMusic(mode = 'menu') {
+        this.musicMode = mode;
+        this.stopMusic();
+        if (!this.ctx || !this.musicGain || typeof window.setInterval !== 'function') return;
+
+        // 16th-note sequencer interval (slightly faster during intense combat).
+        const bpm = mode === 'combat' ? 128 : mode === 'training' ? 112 : 98;
+        const stepMs = Math.round((60 / bpm / 4) * 1000);
+
+        this.musicTimer = window.setInterval(() => {
+          if (!this.ctx || this.ctx.state !== 'running' || this.settings.muted || this.settings.music <= 0.005) {
+            return;
+          }
+          this.scheduleMusicStep(this.stepIndex);
+          this.stepIndex = (this.stepIndex + 1) % 64;
+        }, stepMs);
+      }
+
+      stopMusic() {
+        if (this.musicTimer && typeof window.clearInterval === 'function') {
+          window.clearInterval(this.musicTimer);
+        }
+        this.musicTimer = 0;
+      }
+
+      scheduleMusicStep(step) {
+        const ctx = this.ctx;
+        const now = ctx.currentTime;
+        const bar = Math.floor(step / 16) % 4;
+        const beatStep = step % 16;
+        const bassFreq = CHORD_BASS[bar];
+        const arpNotes = CHORD_ARP[bar];
+        const isCombat = this.musicMode === 'combat';
+        const isMenu = this.musicMode === 'menu';
+
+        // Warm pulsing synth bass every 8th note (every quarter on menu).
+        if (isMenu ? beatStep % 4 === 0 : beatStep % 2 === 0) {
+          const osc = ctx.createOscillator();
+          const filter = ctx.createBiquadFilter();
+          const gain = ctx.createGain();
+
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(beatStep % 4 === 2 && isCombat ? bassFreq * 2 : bassFreq, now);
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(isCombat ? 380 : 240, now);
+          filter.frequency.exponentialRampToValueAtTime(110, now + 0.16);
+          filter.Q.setValueAtTime(3.2, now);
+
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.linearRampToValueAtTime(isMenu ? 0.16 : 0.24, now + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+          osc.connect(filter);
+          filter.connect(gain);
+          gain.connect(this.musicGain);
+          osc.start(now);
+          osc.stop(now + 0.2);
+        }
+
+        // Shimmering cyberpunk arpeggio notes.
+        if (beatStep % 2 === 0 || (isCombat && beatStep % 2 === 1 && beatStep > 8)) {
+          const noteFreq = arpNotes[(beatStep + bar) % arpNotes.length] * (isCombat && beatStep >= 12 ? 2 : 1);
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = isMenu ? 'sine' : 'triangle';
+          osc.frequency.setValueAtTime(noteFreq, now);
+
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.linearRampToValueAtTime(isMenu ? 0.055 : 0.075, now + 0.01);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + (isMenu ? 0.32 : 0.16));
+
+          osc.connect(gain);
+          gain.connect(this.musicGain);
+          osc.start(now);
+          osc.stop(now + 0.34);
+        }
+
+        // Soft punchy kick drum pulse on arena levels.
+        if (!isMenu && beatStep % 4 === 0) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(125, now);
+          osc.frequency.exponentialRampToValueAtTime(42, now + 0.11);
+
+          gain.gain.setValueAtTime(isCombat ? 0.34 : 0.22, now);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+          osc.connect(gain);
+          gain.connect(this.musicGain);
+          osc.start(now);
+          osc.stop(now + 0.18);
+        }
+
+        // Subtle crisp hi-hat offbeat ticks during intense Level 2+ combat.
+        if (isCombat && beatStep % 2 === 1 && this.noiseBuffer) {
+          const src = ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+          const filter = ctx.createBiquadFilter();
+          filter.type = 'highpass';
+          filter.frequency.setValueAtTime(6200, now);
+          const gain = ctx.createGain();
+          gain.gain.setValueAtTime(beatStep % 4 === 2 ? 0.045 : 0.025, now);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+
+          src.connect(filter);
+          filter.connect(gain);
+          gain.connect(this.musicGain);
+          src.start(now);
+          src.stop(now + 0.05);
+        }
+      }
+
+      playTone({ type = 'sine', startFreq, endFreq, duration = 0.15, volume = 0.25, delay = 0 }) {
+        const ctx = this.ctx;
+        if (!ctx || this.settings.muted || this.settings.sfx <= 0.005 || ctx.state !== 'running') return;
+
+        const now = ctx.currentTime + delay;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(Math.max(20, startFreq), now);
+        if (endFreq && endFreq !== startFreq) {
+          osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+        }
+
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(volume, now + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(now);
+        osc.stop(now + duration + 0.02);
+      }
+
+      playNoise({ duration = 0.22, filterType = 'bandpass', startFreq = 1200, endFreq = 260, volume = 0.25 }) {
+        const ctx = this.ctx;
+        if (!ctx || !this.noiseBuffer || this.settings.muted || this.settings.sfx <= 0.005 || ctx.state !== 'running') return;
+
+        const now = ctx.currentTime;
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+
+        const filter = ctx.createBiquadFilter();
+        filter.type = filterType;
+        filter.frequency.setValueAtTime(startFreq, now);
+        if (endFreq && endFreq !== startFreq) {
+          filter.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), now + duration);
+        }
+
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(volume, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+        src.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.sfxGain);
+        src.start(now);
+        src.stop(now + duration + 0.02);
+      }
+
+      playShoot(style = 'bolt') {
+        if (style === 'lance') {
+          this.playTone({ type: 'sawtooth', startFreq: 980, endFreq: 210, duration: 0.14, volume: 0.12 });
+          this.playTone({ type: 'triangle', startFreq: 1620, endFreq: 420, duration: 0.08, volume: 0.08 });
+        } else if (style === 'orb') {
+          this.playTone({ type: 'sine', startFreq: 260, endFreq: 92, duration: 0.22, volume: 0.18 });
+          this.playTone({ type: 'triangle', startFreq: 520, endFreq: 180, duration: 0.15, volume: 0.09 });
+        } else {
+          this.playTone({ type: 'triangle', startFreq: 680, endFreq: 220, duration: 0.11, volume: 0.12 });
+        }
+      }
+
+      playShieldOn() {
+        this.playTone({ type: 'sine', startFreq: 280, endFreq: 560, duration: 0.14, volume: 0.1 });
+        this.playTone({ type: 'triangle', startFreq: 420, endFreq: 840, duration: 0.12, volume: 0.06, delay: 0.02 });
+      }
+
+      playAbsorb(energyRatio = 0.5) {
+        const pitchBoost = 1 + Math.max(0, Math.min(1, energyRatio)) * 0.55;
+        this.playTone({ type: 'sine', startFreq: 380 * pitchBoost, endFreq: 920 * pitchBoost, duration: 0.18, volume: 0.22 });
+        this.playTone({ type: 'triangle', startFreq: 570 * pitchBoost, endFreq: 1320 * pitchBoost, duration: 0.15, volume: 0.12, delay: 0.02 });
+      }
+
+      playRelease(overcharged = false) {
+        if (overcharged) {
+          this.playTone({ type: 'sawtooth', startFreq: 420, endFreq: 85, duration: 0.34, volume: 0.26 });
+          this.playTone({ type: 'triangle', startFreq: 880, endFreq: 1760, duration: 0.22, volume: 0.16 });
+          this.playNoise({ duration: 0.26, filterType: 'bandpass', startFreq: 2200, endFreq: 420, volume: 0.18 });
+        } else {
+          this.playTone({ type: 'sawtooth', startFreq: 340, endFreq: 110, duration: 0.22, volume: 0.2 });
+          this.playTone({ type: 'sine', startFreq: 720, endFreq: 280, duration: 0.16, volume: 0.14 });
+        }
+      }
+
+      playEmpty() {
+        this.playTone({ type: 'square', startFreq: 150, endFreq: 120, duration: 0.07, volume: 0.1 });
+        this.playTone({ type: 'square', startFreq: 125, endFreq: 95, duration: 0.08, volume: 0.09, delay: 0.08 });
+      }
+
+      playEnemyDestroy() {
+        this.playNoise({ duration: 0.42, filterType: 'lowpass', startFreq: 1800, endFreq: 160, volume: 0.34 });
+        this.playTone({ type: 'sawtooth', startFreq: 180, endFreq: 38, duration: 0.38, volume: 0.28 });
+        this.playTone({ type: 'triangle', startFreq: 660, endFreq: 1180, duration: 0.14, volume: 0.12, delay: 0.04 });
+      }
+
+      playPlayerDamage() {
+        this.playNoise({ duration: 0.24, filterType: 'bandpass', startFreq: 900, endFreq: 180, volume: 0.3 });
+        this.playTone({ type: 'sawtooth', startFreq: 240, endFreq: 52, duration: 0.26, volume: 0.28 });
+        this.playTone({ type: 'square', startFreq: 140, endFreq: 68, duration: 0.14, volume: 0.14, delay: 0.03 });
+      }
+
+      playVictory() {
+        const notes = [440, 523.25, 659.25, 880, 1046.5];
+        notes.forEach((freq, i) => {
+          this.playTone({
+            type: i === notes.length - 1 ? 'triangle' : 'sine',
+            startFreq: freq,
+            endFreq: freq * 1.01,
+            duration: i === notes.length - 1 ? 0.55 : 0.22,
+            volume: 0.2,
+            delay: i * 0.09,
+          });
+        });
+      }
+
+      playGameOver() {
+        const notes = [329.63, 277.18, 220, 146.83];
+        notes.forEach((freq, i) => {
+          this.playTone({
+            type: 'sawtooth',
+            startFreq: freq,
+            endFreq: freq * 0.88,
+            duration: i === notes.length - 1 ? 0.65 : 0.24,
+            volume: 0.18,
+            delay: i * 0.11,
+          });
+        });
+      }
+
+      playUiClick() {
+        this.playTone({ type: 'sine', startFreq: 620, endFreq: 880, duration: 0.06, volume: 0.09 });
+      }
+
+      destroy() {
+        this.stopMusic();
+        if (this.ctx && typeof this.ctx.close === 'function') {
+          this.ctx.close().catch(() => {});
+        }
+        this.ctx = null;
+      }
+    }
+
+    return new SynthAudio();
+  })();
+
+  /**
    * Generates purely decorative floating energy particles for the neon backdrop.
    */
   function createAmbientParticles(count) {
@@ -1136,6 +1544,7 @@
       if (player.storedEnergy <= 0) {
         player.emptyFlash = 1;
         player.releaseCooldownTimer = 0.16;
+        AudioEngine.playEmpty();
         VfxSystem.spawnText(state, player.x, player.y - player.radius - 16, 'NO ENERGY', '#f87171');
         VfxSystem.spawnRing(state, player.x, player.y, player.radius * 0.7, player.radius * 1.45, '248, 113, 113', 0.22, 1.5);
         return { released: false, reason: 'empty', storedEnergy: 0 };
@@ -1202,6 +1611,7 @@
       });
 
       VfxSystem.energyRelease(state, player.x, player.y, muzzleX, muzzleY, launchAngle, accentRgb, wasFull);
+      AudioEngine.playRelease(wasFull);
 
       return {
         released: true,
@@ -1237,6 +1647,7 @@
         projectile.accentRgb,
         result.isFull && result.gained === 0 ? 'MAX' : result.gained
       );
+      AudioEngine.playAbsorb(player.storedEnergy / Math.max(1, player.maxEnergy));
     },
 
     /**
@@ -1272,6 +1683,7 @@
 
       VfxSystem.playerHit(state, impactX, impactY, projectile ? projectile.accentRgb : '248, 113, 113');
       VfxSystem.spawnText(state, player.x, player.y - player.radius - 16, `-${dmg}`, '#fb7185');
+      AudioEngine.playPlayerDamage();
 
       if (player.hp <= 0) {
         player.alive = false;
@@ -1279,6 +1691,7 @@
         state.outcomeTimer = 0.72;
         VfxSystem.entityDestruction(state, player.x, player.y, '56, 189, 248', player.radius, true);
         VfxSystem.addShake(state, 9);
+        AudioEngine.playGameOver();
       }
 
       return {
@@ -1308,9 +1721,12 @@
 
       // Update active energy shield state (only absorbs while held active).
       player.shieldActive = input.isShieldHeld();
-      if (player.shieldActive && !player.wasShieldActive && !state.reducedMotion) {
-        // Crisp shield activation deployment ripple.
-        VfxSystem.spawnRing(state, player.x, player.y, player.radius * 0.65, player.shieldRadius + 10, '45, 212, 191', 0.22, 2.2);
+      if (player.shieldActive && !player.wasShieldActive) {
+        AudioEngine.playShieldOn();
+        if (!state.reducedMotion) {
+          // Crisp shield activation deployment ripple.
+          VfxSystem.spawnRing(state, player.x, player.y, player.radius * 0.65, player.shieldRadius + 10, '45, 212, 191', 0.22, 2.2);
+        }
       }
       player.wasShieldActive = player.shieldActive;
 
@@ -2200,11 +2616,13 @@
 
         VfxSystem.entityDestruction(state, enemy.x, enemy.y, enemy.accentRgb, enemy.radius, false);
         VfxSystem.spawnText(state, enemy.x, enemy.y - enemy.radius - 20, `+${points}`, '#fde047');
+        AudioEngine.playEnemyDestroy();
 
         if (state.enemies.length === 0 && state.combatStatus === 'playing') {
           this.finalizeVictoryBonuses(state);
           state.combatStatus = 'victory';
           state.outcomeTimer = 0.85;
+          AudioEngine.playVictory();
           // Freeze timer clearly on completion.
           if (state.selectedLevel.countdownChallenge) {
             VfxSystem.spawnText(
@@ -3244,6 +3662,7 @@
       const muzzleY = enemy.y + Math.sin(baseAngle) * muzzleDist;
 
       VfxSystem.muzzleFlash(state, muzzleX, muzzleY, baseAngle, type.accentRgb);
+      AudioEngine.playShoot(type.projectileStyle);
 
       // Increment enemy shot counter to cycle through varied attack patterns on harder levels.
       const patternIndex = enemy.shotCount || 0;
@@ -4661,6 +5080,7 @@
           VfxSystem.spawnText(state, state.arena.centerX, state.arena.centerY, 'LEVEL FAILED', '#fb7185');
           VfxSystem.spawnRing(state, state.arena.centerX, state.arena.centerY, 18, state.arena.minDimension * 0.45, '248, 113, 113', 0.55, 3.2);
           VfxSystem.addShake(state, 7);
+          AudioEngine.playGameOver();
         }
       }
     },
@@ -4759,6 +5179,20 @@
         btnInstructions: document.getElementById('btn-open-instructions'),
         btnLaunchSelected: document.getElementById('btn-launch-selected'),
         btnBackMenu: document.getElementById('btn-back-menu'),
+        audioModal: document.getElementById('audio-modal'),
+        btnHudMute: document.getElementById('btn-hud-mute'),
+        btnHudAudio: document.getElementById('btn-hud-audio'),
+        btnMenuMute: document.getElementById('btn-menu-mute'),
+        menuMuteLabel: document.getElementById('menu-mute-label'),
+        btnMenuAudio: document.getElementById('btn-menu-audio'),
+        btnAudioMuteToggle: document.getElementById('btn-audio-mute-toggle'),
+        sliderMaster: document.getElementById('slider-master'),
+        sliderMusic: document.getElementById('slider-music'),
+        sliderSfx: document.getElementById('slider-sfx'),
+        valMaster: document.getElementById('val-master'),
+        valMusic: document.getElementById('val-music'),
+        valSfx: document.getElementById('val-sfx'),
+        btnAudioTest: document.getElementById('btn-audio-test'),
       };
 
       this.handleKeyDown = this.handleKeyDown.bind(this);
@@ -4769,6 +5203,7 @@
       this.renderLevelCards();
       this.buildOrbSlots();
       this.applySelectedLevel(this.engine.state.selectedLevel);
+      this.syncAudioUi();
       this.syncCombatHud(true);
       this.bindEvents();
       this.lastHudKey = '';
@@ -5136,6 +5571,34 @@
       this.openModal(this.elements.outcomeModal);
     }
 
+    syncAudioUi() {
+      const s = AudioEngine.settings;
+      const muted = s.muted;
+
+      [this.elements.btnHudMute, this.elements.btnMenuMute, this.elements.btnAudioMuteToggle].forEach((btn) => {
+        if (!btn) return;
+        btn.classList.toggle('is-muted', muted);
+        btn.setAttribute('aria-pressed', String(muted));
+      });
+      if (this.elements.menuMuteLabel) {
+        this.elements.menuMuteLabel.textContent = muted ? 'Audio: Muted' : 'Audio: On';
+      }
+      if (this.elements.btnAudioMuteToggle) {
+        this.elements.btnAudioMuteToggle.textContent = muted ? 'Muted' : 'Sound On';
+      }
+
+      const masterPct = Math.round(s.master * 100);
+      const musicPct = Math.round(s.music * 100);
+      const sfxPct = Math.round(s.sfx * 100);
+
+      if (this.elements.sliderMaster) this.elements.sliderMaster.value = String(masterPct);
+      if (this.elements.sliderMusic) this.elements.sliderMusic.value = String(musicPct);
+      if (this.elements.sliderSfx) this.elements.sliderSfx.value = String(sfxPct);
+      if (this.elements.valMaster) this.elements.valMaster.textContent = `${masterPct}%`;
+      if (this.elements.valMusic) this.elements.valMusic.textContent = `${musicPct}%`;
+      if (this.elements.valSfx) this.elements.valSfx.textContent = `${sfxPct}%`;
+    }
+
     buildOrbSlots() {
       const container = this.elements.hudOrbSlots;
       if (!container) return;
@@ -5279,6 +5742,8 @@
       }
 
       this.engine.input.setEnabled(false);
+      AudioEngine.setMusicMode('menu');
+      AudioEngine.playUiClick();
       this.lastFocusedElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       this.activeModal = modalElement;
       modalElement.classList.add('is-open');
@@ -5328,6 +5793,9 @@
       this.buildOrbSlots();
       this.syncCombatHud(true);
       this.engine.input.setEnabled(true);
+      AudioEngine.unlock();
+      AudioEngine.setMusicMode(this.engine.state.selectedLevel.tutorial ? 'training' : 'combat');
+      AudioEngine.playUiClick();
 
       this.elements.menuOverlay?.classList.remove('is-open');
       this.elements.menuOverlay?.setAttribute('aria-hidden', 'true');
@@ -5353,6 +5821,8 @@
       VfxSystem.clear(this.engine.state);
       ArenaGeometrySystem.clear(this.engine.state);
       this.engine.input.setEnabled(false);
+      AudioEngine.setMusicMode('menu');
+      AudioEngine.playUiClick();
 
       this.elements.arenaHeader?.classList.add('is-hidden');
       this.elements.arenaHeader?.setAttribute('aria-hidden', 'true');
@@ -5381,6 +5851,12 @@
     }
 
     handleKeyDown(event) {
+      if ((event.code === 'KeyM' || event.key.toLowerCase() === 'm') && !event.repeat) {
+        AudioEngine.unlock();
+        AudioEngine.toggleMute();
+        this.syncAudioUi();
+        return;
+      }
       if (event.key !== 'Escape') return;
       if (this.activeModal) {
         this.closeModal();
@@ -5400,16 +5876,60 @@
         this.selectLevel(nextId);
         this.startGame();
       });
-      this.elements.btnLevels?.addEventListener('click', () => this.openModal(this.elements.levelModal));
-      this.elements.btnInstructions?.addEventListener('click', () =>
-        this.openModal(this.elements.instructionsModal)
-      );
+      this.elements.btnLevels?.addEventListener('click', () => {
+        AudioEngine.unlock();
+        AudioEngine.playUiClick();
+        this.openModal(this.elements.levelModal);
+      });
+      this.elements.btnInstructions?.addEventListener('click', () => {
+        AudioEngine.unlock();
+        AudioEngine.playUiClick();
+        this.openModal(this.elements.instructionsModal);
+      });
+
+      const toggleMuteAndSync = () => {
+        AudioEngine.unlock();
+        AudioEngine.toggleMute();
+        this.syncAudioUi();
+      };
+      this.elements.btnHudMute?.addEventListener('click', toggleMuteAndSync);
+      this.elements.btnMenuMute?.addEventListener('click', toggleMuteAndSync);
+      this.elements.btnAudioMuteToggle?.addEventListener('click', toggleMuteAndSync);
+
+      const openAudioModal = () => {
+        AudioEngine.unlock();
+        AudioEngine.playUiClick();
+        this.syncAudioUi();
+        this.openModal(this.elements.audioModal);
+      };
+      this.elements.btnHudAudio?.addEventListener('click', openAudioModal);
+      this.elements.btnMenuAudio?.addEventListener('click', openAudioModal);
+
+      this.elements.sliderMaster?.addEventListener('input', (e) => {
+        AudioEngine.unlock();
+        AudioEngine.setVolume('master', Number(e.target.value) / 100);
+        this.syncAudioUi();
+      });
+      this.elements.sliderMusic?.addEventListener('input', (e) => {
+        AudioEngine.unlock();
+        AudioEngine.setVolume('music', Number(e.target.value) / 100);
+        this.syncAudioUi();
+      });
+      this.elements.sliderSfx?.addEventListener('input', (e) => {
+        AudioEngine.unlock();
+        AudioEngine.setVolume('sfx', Number(e.target.value) / 100);
+        this.syncAudioUi();
+      });
+      this.elements.btnAudioTest?.addEventListener('click', () => {
+        AudioEngine.unlock();
+        AudioEngine.playAbsorb(0.7);
+      });
 
       document.querySelectorAll('[data-close-modal]').forEach((btn) => {
         btn.addEventListener('click', () => this.closeModal());
       });
 
-      [this.elements.levelModal, this.elements.instructionsModal].forEach((modal) => {
+      [this.elements.levelModal, this.elements.instructionsModal, this.elements.audioModal].forEach((modal) => {
         modal?.addEventListener('click', (event) => {
           if (event.target === modal) {
             this.closeModal();
@@ -5455,6 +5975,15 @@
         PlayerSystem.releaseEnergy(this.state);
       });
       this.input.setEnabled(false);
+
+      // Unlock Web Audio seamlessly on first user gesture.
+      const unlockOnce = () => {
+        AudioEngine.unlock();
+        window.removeEventListener('pointerdown', unlockOnce);
+        window.removeEventListener('keydown', unlockOnce);
+      };
+      window.addEventListener('pointerdown', unlockOnce, { once: true });
+      window.addEventListener('keydown', unlockOnce, { once: true });
       this.ui.init();
       this.handleResize();
 
@@ -5542,6 +6071,7 @@
       this.stop();
       this.input.destroy();
       this.ui.destroy();
+      AudioEngine.destroy();
       if (this.resizeObserver) {
         this.resizeObserver.disconnect();
         this.resizeObserver = null;
@@ -5572,6 +6102,7 @@
       levels: LEVELS,
       enemyTypes: ENEMY_TYPES,
       collision: Collision,
+      audio: AudioEngine,
       enemies: Object.freeze({
         list: () => engine.state.enemies.map((e) => ({ ...e })),
         damage: (id, amount) => EnemySystem.damageEnemy(engine.state, id, amount),

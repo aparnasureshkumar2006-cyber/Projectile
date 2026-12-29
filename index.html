@@ -80,9 +80,26 @@
           </div>
         </div>
 
-        <button type="button" class="chip-btn hud-menu-btn" id="btn-back-menu" aria-label="Return to main menu">
-          Menu
-        </button>
+        <div class="hud-icon-actions">
+          <button type="button" class="chip-btn hud-icon-btn" id="btn-hud-mute" aria-label="Toggle mute" aria-pressed="false" title="Mute / Unmute (M)">
+            <svg class="icon-vol-on" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11 5L6 9H2v6h4l5 4V5Z" />
+              <path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a9 9 0 0 1 0 14" />
+            </svg>
+            <svg class="icon-vol-off" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11 5L6 9H2v6h4l5 4V5Z" />
+              <path d="M22 9l-6 6M16 9l6 6" />
+            </svg>
+          </button>
+          <button type="button" class="chip-btn hud-icon-btn" id="btn-hud-audio" aria-label="Audio settings" aria-haspopup="dialog" aria-controls="audio-modal" title="Audio Settings">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />
+            </svg>
+          </button>
+          <button type="button" class="chip-btn hud-menu-btn" id="btn-back-menu" aria-label="Return to main menu">
+            Menu
+          </button>
+        </div>
       </div>
     </header>
 
@@ -232,9 +249,13 @@
         </nav>
 
         <footer class="menu-footer menu-stagger" style="--delay: 0.36s;">
-          <span class="footer-hint">Responsive 2D Arena</span>
+          <button type="button" class="footer-audio-btn" id="btn-menu-mute" aria-label="Toggle mute" aria-pressed="false">
+            <span id="menu-mute-label">Audio: On</span>
+          </button>
           <span class="footer-sep" aria-hidden="true"></span>
-          <span class="footer-hint">v0.1 Prototype UI</span>
+          <button type="button" class="footer-audio-btn" id="btn-menu-audio" aria-haspopup="dialog" aria-controls="audio-modal">
+            Audio Settings
+          </button>
         </footer>
       </div>
     </section>
@@ -444,6 +465,72 @@
             <span class="btn-bg" aria-hidden="true"></span>
             <span class="btn-sheen" aria-hidden="true"></span>
             <span class="btn-content" id="btn-outcome-next-label">Continue to Level 2</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <!-- Audio Settings Modal -->
+    <div class="modal-backdrop" id="audio-modal" role="dialog" aria-modal="true" aria-labelledby="audio-modal-title" aria-hidden="true">
+      <div class="modal-card audio-modal-card">
+        <span class="panel-corner tl" aria-hidden="true"></span>
+        <span class="panel-corner tr" aria-hidden="true"></span>
+        <span class="panel-corner bl" aria-hidden="true"></span>
+        <span class="panel-corner br" aria-hidden="true"></span>
+
+        <div class="modal-header">
+          <div>
+            <p class="modal-kicker">Synthesizer &amp; Mix</p>
+            <h2 class="modal-title" id="audio-modal-title">Audio Settings</h2>
+          </div>
+          <button type="button" class="icon-close-btn" data-close-modal aria-label="Close audio settings">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="audio-controls-list">
+          <div class="audio-mute-row">
+            <div>
+              <strong class="audio-row-title">Master Output</strong>
+              <p class="audio-row-desc">Toggle all music and sound effects (shortcut: M)</p>
+            </div>
+            <button type="button" class="chip-btn chip-btn-lg audio-toggle-btn" id="btn-audio-mute-toggle" aria-pressed="false">
+              Sound On
+            </button>
+          </div>
+
+          <label class="audio-slider-row" for="slider-master">
+            <div class="audio-slider-head">
+              <span>Master Volume</span>
+              <strong id="val-master">70%</strong>
+            </div>
+            <input class="neon-slider" type="range" id="slider-master" min="0" max="100" step="1" value="70">
+          </label>
+
+          <label class="audio-slider-row" for="slider-music">
+            <div class="audio-slider-head">
+              <span>Background Music</span>
+              <strong id="val-music">45%</strong>
+            </div>
+            <input class="neon-slider" type="range" id="slider-music" min="0" max="100" step="1" value="45">
+          </label>
+
+          <label class="audio-slider-row" for="slider-sfx">
+            <div class="audio-slider-head">
+              <span>Sound Effects</span>
+              <strong id="val-sfx">85%</strong>
+            </div>
+            <input class="neon-slider" type="range" id="slider-sfx" min="0" max="100" step="1" value="85">
+          </label>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="chip-btn chip-btn-lg" id="btn-audio-test">Test SFX</button>
+          <button type="button" class="cyber-btn cyber-btn-primary cyber-btn-compact" data-close-modal>
+            <span class="btn-bg" aria-hidden="true"></span>
+            <span class="btn-sheen" aria-hidden="true"></span>
+            <span class="btn-content">Done</span>
           </button>
         </div>
       </div>
