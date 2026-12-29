@@ -283,17 +283,18 @@
     projectiles: Object.freeze({
       maxActive: 80,
       maxLifetime: 5.2,
-      trailLength: 8,
+      trailLength: 10,
       speedScalePerLevel: 0.06,
       damageScalePerLevel: 0.1,
       cooldownScalePerLevel: 0.06,
       minCooldownMultiplier: 0.68,
     }),
     vfx: Object.freeze({
-      maxParticles: 160,
-      maxRings: 24,
-      shakeDecay: 28,
-      playerHitShake: 5.5,
+      maxParticles: 200,
+      maxRings: 32,
+      maxFlashes: 16,
+      shakeDecay: 24,
+      playerHitShake: 7.2,
     }),
     palette: Object.freeze({
       voidOuter: '#050810',
@@ -383,6 +384,12 @@
       absorbFlash: 0,
       absorbAngle: 0,
       absorbRgb: '56, 189, 248',
+      releaseFlash: 0,
+      releaseAngle: -Math.PI * 0.5,
+      releaseRgb: '56, 189, 248',
+      recoilX: 0,
+      recoilY: 0,
+      wasShieldActive: false,
       energyPulse: 0,
       contact: {
         active: false,
@@ -422,6 +429,8 @@
       levelTargetCount: 0,
       levelSummary: null,
       damageVignette: 0,
+      transitionFlash: 0,
+      hitStopTimer: 0,
       selectedLevel: defaultLevel,
       elapsed: 0,
       delta: 0,
@@ -444,9 +453,11 @@
         rings: [],
         texts: [],
         shards: [],
+        flashes: [],
         shakeIntensity: 0,
         shakeX: 0,
         shakeY: 0,
+        shakeAngle: 0,
       },
       viewport: {
         width: 0,
@@ -1002,6 +1013,10 @@
       player.emptyFlash = 0;
       player.releasedCount = 0;
       player.absorbFlash = 0;
+      player.releaseFlash = 0;
+      player.recoilX = 0;
+      player.recoilY = 0;
+      player.wasShieldActive = false;
       player.energyPulse = 0;
       player.contact.active = false;
       player.contact.alpha = 0;
@@ -1155,6 +1170,14 @@
       const accent = wasFull ? '#fde047' : orb ? orb.accent : '#38bdf8';
       const accentRgb = wasFull ? '253, 224, 71' : orb ? orb.accentRgb : '56, 189, 248';
 
+      // Smooth release flash & tactile opposite recoil impulse.
+      player.releaseFlash = 1;
+      player.releaseAngle = launchAngle;
+      player.releaseRgb = accentRgb;
+      const recoilStrength = wasFull ? 10 : 6.5;
+      player.recoilX = -Math.cos(launchAngle) * recoilStrength;
+      player.recoilY = -Math.sin(launchAngle) * recoilStrength;
+
       const muzzleX = player.x + Math.cos(launchAngle) * (player.radius + 8);
       const muzzleY = player.y + Math.sin(launchAngle) * (player.radius + 8);
 
@@ -1178,8 +1201,7 @@
         maxLifetime: 4.5,
       });
 
-      VfxSystem.muzzleFlash(state, muzzleX, muzzleY, launchAngle, accentRgb);
-      VfxSystem.spawnRing(state, player.x, player.y, player.radius * 0.85, player.radius * 2.1, accentRgb, 0.24, 2);
+      VfxSystem.energyRelease(state, player.x, player.y, muzzleX, muzzleY, launchAngle, accentRgb, wasFull);
 
       return {
         released: true,
@@ -1286,6 +1308,12 @@
 
       // Update active energy shield state (only absorbs while held active).
       player.shieldActive = input.isShieldHeld();
+      if (player.shieldActive && !player.wasShieldActive && !state.reducedMotion) {
+        // Crisp shield activation deployment ripple.
+        VfxSystem.spawnRing(state, player.x, player.y, player.radius * 0.65, player.shieldRadius + 10, '45, 212, 191', 0.22, 2.2);
+      }
+      player.wasShieldActive = player.shieldActive;
+
       const targetBlend = player.shieldActive ? 1 : 0;
       const shieldLerp = 1 - Math.exp(-CONFIG.player.shieldFadeSpeed * dt);
       player.shieldBlend += (targetBlend - player.shieldBlend) * shieldLerp;
@@ -1293,15 +1321,21 @@
         player.shieldBlend = targetBlend;
       }
       if (!state.reducedMotion && player.shieldBlend > 0.01) {
-        player.shieldAngle += dt * (player.shieldActive ? 1.85 : 0.7);
+        player.shieldAngle += dt * (player.shieldActive ? 2.15 : 0.75);
       }
 
       player.hitFlash = Math.max(0, player.hitFlash - 4.8 * dt);
       player.invulnTimer = Math.max(0, player.invulnTimer - dt);
       player.absorbFlash = Math.max(0, player.absorbFlash - CONFIG.player.absorbFlashDecay * dt);
+      player.releaseFlash = Math.max(0, player.releaseFlash - 4.6 * dt);
       player.energyPulse = Math.max(0, player.energyPulse - 3.6 * dt);
       player.emptyFlash = Math.max(0, player.emptyFlash - 3.8 * dt);
       player.releaseCooldownTimer = Math.max(0, player.releaseCooldownTimer - dt);
+
+      // Smoothly decay visual recoil back to zero.
+      const recoilDecay = Math.exp(-16 * dt);
+      player.recoilX *= recoilDecay;
+      player.recoilY *= recoilDecay;
 
       // Update stored energy orb orbit, smooth materialization, and intensity-driven charge sparks.
       player.energyIntensity = this.computeEnergyIntensity(player);
@@ -1580,10 +1614,10 @@
       ctx.fill();
       ctx.restore();
 
-      // Main robot body transform (accurate center + idle hover + banking tilt + i-frame flicker).
+      // Main robot body transform (accurate center + idle hover + recoil + banking tilt + i-frame flicker).
       ctx.save();
       ctx.globalAlpha = invulnBlink;
-      ctx.translate(player.x, player.y + hoverY);
+      ctx.translate(player.x + player.recoilX, player.y + hoverY + player.recoilY);
       ctx.rotate(player.tilt);
       ctx.scale(s, s * (1 - Math.abs(player.leanY) * 0.35));
 
@@ -1779,67 +1813,97 @@
 
       ctx.restore();
 
-      // Glowing SPACE-activated Energy Absorption Shield dome.
+      // Glowing SPACE-activated Energy Absorption Shield dome (additive multi-layer, high FPS).
       if (player.shieldBlend > 0.01) {
         const blend = player.shieldBlend;
-        const sr = player.shieldRadius * (0.78 + 0.22 * blend) + player.absorbFlash * 4.5;
-        const flashBoost = player.absorbFlash * 0.45;
+        const breathe = Math.sin(t * 7.5) * 1.1;
+        const sr = player.shieldRadius * (0.76 + 0.24 * blend) + player.absorbFlash * 5.2 + breathe * blend;
+        const flashBoost = player.absorbFlash * 0.5;
 
         ctx.save();
         ctx.translate(player.x, player.y);
+        ctx.globalCompositeOperation = 'lighter';
 
-        // Translucent glowing energy bubble fill.
-        const domeGrad = ctx.createRadialGradient(0, 0, sr * 0.2, 0, 0, sr * 1.12);
-        domeGrad.addColorStop(0, `rgba(${accentRgb}, ${(0.03 * blend).toFixed(3)})`);
-        domeGrad.addColorStop(0.68, `rgba(${accentRgb}, ${((0.12 + flashBoost * 0.28) * blend).toFixed(3)})`);
-        domeGrad.addColorStop(0.92, `rgba(45, 212, 191, ${((0.36 + flashBoost * 0.35) * blend).toFixed(3)})`);
-        domeGrad.addColorStop(1, `rgba(${accentRgb}, 0)`);
-        ctx.fillStyle = domeGrad;
+        // Outer neon corona halo (cheap gradient instead of expensive shadowBlur).
+        const outerHalo = ctx.createRadialGradient(0, 0, sr * 0.75, 0, 0, sr * 1.32);
+        outerHalo.addColorStop(0, `rgba(${accentRgb}, ${(0.22 * blend).toFixed(3)})`);
+        outerHalo.addColorStop(0.55, `rgba(45, 212, 191, ${((0.14 + flashBoost * 0.24) * blend).toFixed(3)})`);
+        outerHalo.addColorStop(1, `rgba(${accentRgb}, 0)`);
+        ctx.fillStyle = outerHalo;
         ctx.beginPath();
-        ctx.arc(0, 0, sr * 1.12, 0, Math.PI * 2);
+        ctx.arc(0, 0, sr * 1.32, 0, Math.PI * 2);
         ctx.fill();
 
-        // Outer neon shield rim.
-        ctx.strokeStyle = `rgba(186, 230, 253, ${((0.68 + flashBoost * 0.32) * blend).toFixed(3)})`;
-        ctx.lineWidth = 2.1 + player.absorbFlash * 2.1;
-        ctx.shadowColor = `rgba(${player.absorbFlash > 0.15 ? player.absorbRgb : accentRgb}, 0.9)`;
-        ctx.shadowBlur = 14 + player.absorbFlash * 14;
+        // Translucent glowing energy bubble fill.
+        const domeGrad = ctx.createRadialGradient(0, 0, sr * 0.15, 0, 0, sr);
+        domeGrad.addColorStop(0, `rgba(${accentRgb}, ${(0.04 * blend).toFixed(3)})`);
+        domeGrad.addColorStop(0.72, `rgba(${accentRgb}, ${((0.14 + flashBoost * 0.34) * blend).toFixed(3)})`);
+        domeGrad.addColorStop(0.95, `rgba(45, 212, 191, ${((0.42 + flashBoost * 0.38) * blend).toFixed(3)})`);
+        domeGrad.addColorStop(1, `rgba(224, 242, 254, ${(0.55 * blend).toFixed(3)})`);
+        ctx.fillStyle = domeGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, sr, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Outer bright shield rim + crisp white inner rim highlight.
+        ctx.strokeStyle = `rgba(${player.absorbFlash > 0.15 ? player.absorbRgb : accentRgb}, ${((0.72 + flashBoost * 0.28) * blend).toFixed(3)})`;
+        ctx.lineWidth = 3.2 + player.absorbFlash * 2.6;
         ctx.beginPath();
         ctx.arc(0, 0, sr, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Rotating segmented containment lattice arcs.
-        ctx.shadowBlur = 6;
+        ctx.strokeStyle = `rgba(240, 249, 255, ${((0.78 + flashBoost * 0.22) * blend).toFixed(3)})`;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(0, 0, sr - 1, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Outer rotating segmented hex containment arcs.
         ctx.save();
         ctx.rotate(player.shieldAngle);
-        ctx.strokeStyle = `rgba(45, 212, 191, ${(0.58 * blend).toFixed(3)})`;
-        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = `rgba(45, 212, 191, ${(0.62 * blend).toFixed(3)})`;
+        ctx.lineWidth = 1.8;
         for (let i = 0; i < 6; i += 1) {
-          const a0 = i * (Math.PI / 3) + 0.14;
+          const a0 = i * (Math.PI / 3) + 0.15;
           ctx.beginPath();
-          ctx.arc(0, 0, sr - 4.5, a0, a0 + 0.56);
+          ctx.arc(0, 0, sr - 5, a0, a0 + 0.56);
           ctx.stroke();
         }
+        ctx.restore();
+
+        // Inner counter-rotating micro-lattice ticks.
+        ctx.save();
+        ctx.rotate(-player.shieldAngle * 0.65);
+        ctx.strokeStyle = `rgba(186, 230, 253, ${(0.34 * blend).toFixed(3)})`;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 9]);
+        ctx.beginPath();
+        ctx.arc(0, 0, sr - 10, 0, Math.PI * 2);
+        ctx.stroke();
         ctx.restore();
 
         // Directional impact flare right where a projectile was absorbed.
         if (player.absorbFlash > 0.04) {
           ctx.save();
           ctx.rotate(player.absorbAngle);
-          ctx.strokeStyle = `rgba(255, 255, 255, ${(player.absorbFlash * 0.95).toFixed(3)})`;
-          ctx.lineWidth = 4.2 * player.absorbFlash;
-          ctx.shadowColor = `rgba(${player.absorbRgb}, 1)`;
-          ctx.shadowBlur = 18;
+          ctx.strokeStyle = `rgba(${player.absorbRgb}, ${(player.absorbFlash * 0.85).toFixed(3)})`;
+          ctx.lineWidth = 8 * player.absorbFlash;
           ctx.beginPath();
-          ctx.arc(0, 0, sr + 1.5, -0.58, 0.58);
+          ctx.arc(0, 0, sr + 1.5, -0.68, 0.68);
           ctx.stroke();
 
-          // Energy siphon tether pulling inward from the impact point to the robot's core.
+          ctx.strokeStyle = `rgba(255, 255, 255, ${(player.absorbFlash * 0.96).toFixed(3)})`;
+          ctx.lineWidth = 3 * player.absorbFlash;
+          ctx.beginPath();
+          ctx.arc(0, 0, sr + 1.5, -0.48, 0.48);
+          ctx.stroke();
+
+          // Bright energy siphon tether pulling absorbed power into the chest core.
           const tether = ctx.createLinearGradient(sr, 0, 0, 0);
-          tether.addColorStop(0, `rgba(${player.absorbRgb}, ${(player.absorbFlash * 0.92).toFixed(3)})`);
-          tether.addColorStop(1, `rgba(255, 255, 255, ${(player.absorbFlash * 0.85).toFixed(3)})`);
+          tether.addColorStop(0, `rgba(${player.absorbRgb}, ${(player.absorbFlash * 0.95).toFixed(3)})`);
+          tether.addColorStop(1, `rgba(255, 255, 255, ${(player.absorbFlash * 0.92).toFixed(3)})`);
           ctx.strokeStyle = tether;
-          ctx.lineWidth = 2.6 * player.absorbFlash;
+          ctx.lineWidth = 3.2 * player.absorbFlash;
           ctx.beginPath();
           ctx.moveTo(sr, 0);
           ctx.lineTo(0, 0);
@@ -1847,6 +1911,31 @@
           ctx.restore();
         }
 
+        ctx.restore();
+      }
+
+      // Smooth directional energy release cone flare when pressing E.
+      if (player.releaseFlash > 0.04) {
+        const rf = player.releaseFlash;
+        ctx.save();
+        ctx.translate(player.x, player.y);
+        ctx.rotate(player.releaseAngle);
+        ctx.globalCompositeOperation = 'lighter';
+
+        const coneLen = r * 1.9 + (1 - rf) * 24;
+        const coneGrad = ctx.createLinearGradient(r * 0.5, 0, coneLen, 0);
+        coneGrad.addColorStop(0, `rgba(255, 255, 255, ${(rf * 0.9).toFixed(3)})`);
+        coneGrad.addColorStop(0.4, `rgba(${player.releaseRgb}, ${(rf * 0.7).toFixed(3)})`);
+        coneGrad.addColorStop(1, `rgba(${player.releaseRgb}, 0)`);
+
+        ctx.fillStyle = coneGrad;
+        ctx.beginPath();
+        ctx.moveTo(r * 0.5, -6 * rf);
+        ctx.lineTo(coneLen, -16 * (1 - rf * 0.4));
+        ctx.lineTo(coneLen, 16 * (1 - rf * 0.4));
+        ctx.lineTo(r * 0.5, 6 * rf);
+        ctx.closePath();
+        ctx.fill();
         ctx.restore();
       }
 
@@ -1883,11 +1972,18 @@
       // Optional collision hitbox visualization (toggle via window.ProjectileAbsorb.setDebugHitbox).
       if (player.hitFlash > 0.04) {
         ctx.save();
-        ctx.strokeStyle = `rgba(254, 226, 226, ${(player.hitFlash * 0.85).toFixed(3)})`;
-        ctx.lineWidth = 2.6;
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = `rgba(251, 113, 133, ${(player.hitFlash * 0.9).toFixed(3)})`;
+        ctx.lineWidth = 3.2;
         ctx.beginPath();
-        ctx.arc(player.x, player.y, r + 5 + (1 - player.hitFlash) * 10, 0, Math.PI * 2);
+        ctx.arc(player.x, player.y, r + 6 + (1 - player.hitFlash) * 18, 0, Math.PI * 2);
         ctx.stroke();
+
+        // Crisp brief glitch bars across damaged hull.
+        ctx.fillStyle = `rgba(254, 202, 202, ${(player.hitFlash * 0.65).toFixed(3)})`;
+        const shift = Math.sin(state.elapsed * 90) * 6;
+        ctx.fillRect(player.x - r * 0.9 + shift, player.y - 6, r * 1.8, 2.5);
+        ctx.fillRect(player.x - r * 0.7 - shift, player.y + 4, r * 1.4, 2);
         ctx.restore();
       }
 
@@ -2692,10 +2788,29 @@
       state.vfx.rings.length = 0;
       state.vfx.texts.length = 0;
       state.vfx.shards.length = 0;
+      state.vfx.flashes.length = 0;
       state.vfx.shakeIntensity = 0;
       state.vfx.shakeX = 0;
       state.vfx.shakeY = 0;
+      state.vfx.shakeAngle = 0;
       state.damageVignette = 0;
+      state.hitStopTimer = 0;
+    },
+
+    spawnFlash(state, x, y, radius, rgb, duration = 0.18) {
+      if (state.vfx.flashes.length >= CONFIG.vfx.maxFlashes) {
+        state.vfx.flashes.shift();
+      }
+      state.vfx.flashes.push({ x, y, radius, rgb, age: 0, duration });
+    },
+
+    energyRelease(state, originX, originY, muzzleX, muzzleY, angle, rgb, overcharged) {
+      this.spawnFlash(state, muzzleX, muzzleY, overcharged ? 42 : 28, rgb, 0.18);
+      this.spawnRing(state, originX, originY, 18, overcharged ? 68 : 52, rgb, 0.28, overcharged ? 3 : 2.2);
+      this.spawnRing(state, muzzleX, muzzleY, 4, overcharged ? 32 : 22, '255, 255, 255', 0.18, 2);
+      this.spawnBurst(state, muzzleX, muzzleY, rgb, overcharged ? 14 : 9, 95, 260, angle, 0.85, 0.3);
+      this.spawnBurst(state, muzzleX, muzzleY, '255, 255, 255', 5, 70, 180, angle, 0.55, 0.2);
+      this.addShake(state, overcharged ? 4.4 : 2.2);
     },
 
     /**
@@ -2720,10 +2835,15 @@
         });
       }
 
-      this.spawnRing(state, x, y, radius * 0.4, radius * 3.4, rgb, 0.46, 3.2);
-      this.spawnRing(state, x, y, radius * 0.25, radius * 2.5, '255, 255, 255', 0.26, 2.4);
-      this.spawnBurst(state, x, y, rgb, isPlayer ? 28 : 20, 85, 310, 0, Math.PI * 2, 0.58);
-      this.addShake(state, isPlayer ? 9 : 6.2);
+      this.spawnFlash(state, x, y, radius * (isPlayer ? 4.2 : 3.2), rgb, 0.26);
+      this.spawnRing(state, x, y, radius * 0.4, radius * 3.8, rgb, 0.48, 3.6);
+      this.spawnRing(state, x, y, radius * 0.25, radius * 2.6, '255, 255, 255', 0.28, 2.5);
+      this.spawnBurst(state, x, y, rgb, isPlayer ? 32 : 24, 95, 340, 0, Math.PI * 2, 0.62);
+      this.spawnBurst(state, x, y, '255, 255, 255', isPlayer ? 12 : 8, 70, 220, 0, Math.PI * 2, 0.3);
+      this.addShake(state, isPlayer ? 10 : 7.5);
+      if (!state.reducedMotion) {
+        state.hitStopTimer = isPlayer ? 0.065 : 0.032;
+      }
     },
 
     spawnText(state, x, y, text, color = '#67e8f9') {
@@ -2838,16 +2958,17 @@
     energyExplosion(state, x, y, rgb, damage, defeated, overcharged) {
       const scale = defeated ? 1.48 : overcharged ? 1.24 : 1;
 
+      this.spawnFlash(state, x, y, 42 * scale, rgb, 0.2);
       // Multi-layered glowing explosion shockwaves.
-      this.spawnRing(state, x, y, 6, 46 * scale, rgb, 0.38, 3.2);
-      this.spawnRing(state, x, y, 3, 30 * scale, '255, 255, 255', 0.22, 2.2);
+      this.spawnRing(state, x, y, 6, 48 * scale, rgb, 0.38, 3.4);
+      this.spawnRing(state, x, y, 3, 30 * scale, '255, 255, 255', 0.22, 2.4);
       if (defeated) {
-        this.spawnRing(state, x, y, 10, 68, '253, 224, 71', 0.46, 2.6);
+        this.spawnRing(state, x, y, 10, 72, '253, 224, 71', 0.48, 2.8);
       }
 
       // Dense radiant spark & ember burst.
-      this.spawnBurst(state, x, y, rgb, Math.round(18 * scale), 90, 320 * scale, 0, Math.PI * 2, 0.5);
-      this.spawnBurst(state, x, y, '255, 255, 255', Math.round(8 * scale), 65, 210, 0, Math.PI * 2, 0.28);
+      this.spawnBurst(state, x, y, rgb, Math.round(20 * scale), 95, 340 * scale, 0, Math.PI * 2, 0.52);
+      this.spawnBurst(state, x, y, '255, 255, 255', Math.round(9 * scale), 70, 225, 0, Math.PI * 2, 0.3);
 
       const label = defeated ? `-${damage} KO` : `-${damage}`;
       this.spawnText(state, x, y - 18, label, defeated ? '#fde047' : '#ffffff');
@@ -2903,87 +3024,141 @@
         sh.angle += sh.spin * dt;
       }
 
-      state.damageVignette = Math.max(0, state.damageVignette - 2.6 * dt);
+      const flashes = state.vfx.flashes;
+      for (let i = flashes.length - 1; i >= 0; i -= 1) {
+        const fl = flashes[i];
+        fl.age += dt;
+        if (fl.age >= fl.duration) {
+          flashes.splice(i, 1);
+        }
+      }
+
+      state.damageVignette = Math.max(0, state.damageVignette - 2.4 * dt);
+      state.transitionFlash = Math.max(0, state.transitionFlash - 2.2 * dt);
 
       if (state.vfx.shakeIntensity > 0.05) {
         const s = state.vfx.shakeIntensity;
         state.vfx.shakeX = (Math.random() - 0.5) * 2 * s;
         state.vfx.shakeY = (Math.random() - 0.5) * 2 * s;
+        state.vfx.shakeAngle = (Math.random() - 0.5) * 0.0022 * s;
         state.vfx.shakeIntensity = Math.max(0, s - CONFIG.vfx.shakeDecay * dt);
       } else {
         state.vfx.shakeIntensity = 0;
         state.vfx.shakeX = 0;
         state.vfx.shakeY = 0;
+        state.vfx.shakeAngle = 0;
       }
     },
   };
 
   /**
-   * VfxRenderer module: renders crisp expanding impact rings and glowing sparks.
+   * VfxRenderer module: high-FPS additive ('lighter') flashes, shockwave rings,
+   * velocity-streaked energy sparks, shattering shards, and floating popups.
    */
   const VfxRenderer = {
     render(ctx, state) {
-      const { particles, rings, texts, shards } = state.vfx;
-      if (!particles.length && !rings.length && !texts.length && !shards.length) return;
+      const { particles, rings, texts, shards, flashes } = state.vfx;
+      if (!particles.length && !rings.length && !texts.length && !shards.length && !flashes.length) return;
 
+      // 1. Additive neon glow pass (zero shadowBlur overhead!).
       ctx.save();
-      for (let i = 0; i < shards.length; i += 1) {
-        const sh = shards[i];
-        const alpha = 1 - sh.age / sh.life;
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, alpha);
-        ctx.translate(sh.x, sh.y);
-        ctx.rotate(sh.angle);
-        ctx.fillStyle = `rgb(${sh.rgb})`;
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-        ctx.lineWidth = 0.8;
+      ctx.globalCompositeOperation = 'lighter';
+
+      for (let i = 0; i < flashes.length; i += 1) {
+        const fl = flashes[i];
+        const t = fl.age / fl.duration;
+        const alpha = (1 - t) * (1 - t);
+        const rad = fl.radius * (0.65 + 0.55 * t);
+        const grad = ctx.createRadialGradient(fl.x, fl.y, 1, fl.x, fl.y, rad);
+        grad.addColorStop(0, `rgba(255, 255, 255, ${(alpha * 0.92).toFixed(3)})`);
+        grad.addColorStop(0.35, `rgba(${fl.rgb}, ${(alpha * 0.65).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${fl.rgb}, 0)`);
+        ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.moveTo(sh.size, 0);
-        ctx.lineTo(-sh.size * 0.7, -sh.size * 0.55);
-        ctx.lineTo(-sh.size * 0.35, sh.size * 0.65);
-        ctx.closePath();
+        ctx.arc(fl.x, fl.y, rad, 0, Math.PI * 2);
         ctx.fill();
-        ctx.stroke();
-        ctx.restore();
       }
 
       for (let i = 0; i < rings.length; i += 1) {
         const r = rings[i];
         const t = r.age / r.duration;
-        const radius = r.startRadius + (r.endRadius - r.startRadius) * (1 - (1 - t) * (1 - t));
+        const eased = 1 - (1 - t) * (1 - t);
+        const radius = r.startRadius + (r.endRadius - r.startRadius) * eased;
         const alpha = 1 - t;
 
         ctx.beginPath();
         ctx.arc(r.x, r.y, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(${r.rgb}, ${(alpha * 0.85).toFixed(3)})`;
-        ctx.lineWidth = r.lineWidth * (0.4 + 0.6 * alpha);
+        ctx.strokeStyle = `rgba(${r.rgb}, ${(alpha * 0.88).toFixed(3)})`;
+        ctx.lineWidth = r.lineWidth * (0.35 + 0.65 * alpha);
         ctx.stroke();
       }
 
+      // Velocity-streaked spark lines for kinetic impact feel.
+      ctx.lineCap = 'round';
       for (let i = 0; i < particles.length; i += 1) {
         const p = particles[i];
         const alpha = 1 - p.age / p.life;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * (0.45 + 0.55 * alpha), 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(${p.rgb}, ${alpha.toFixed(3)})`;
-        ctx.fill();
+        const speed = Math.hypot(p.vx, p.vy);
+        ctx.strokeStyle = `rgba(${p.rgb}, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = p.size * (0.45 + 0.55 * alpha);
+
+        if (speed > 28) {
+          const tail = Math.min(0.045, 16 / speed);
+          ctx.beginPath();
+          ctx.moveTo(p.x - p.vx * tail, p.y - p.vy * tail);
+          ctx.lineTo(p.x, p.y);
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = `rgba(${p.rgb}, ${alpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size * (0.45 + 0.55 * alpha), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+
+      // 2. Crisp shattering armor shards.
+      if (shards.length) {
+        ctx.save();
+        for (let i = 0; i < shards.length; i += 1) {
+          const sh = shards[i];
+          const alpha = 1 - sh.age / sh.life;
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, alpha);
+          ctx.translate(sh.x, sh.y);
+          ctx.rotate(sh.angle);
+          ctx.fillStyle = `rgb(${sh.rgb})`;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+          ctx.lineWidth = 0.85;
+          ctx.beginPath();
+          ctx.moveTo(sh.size, 0);
+          ctx.lineTo(-sh.size * 0.7, -sh.size * 0.55);
+          ctx.lineTo(-sh.size * 0.35, sh.size * 0.65);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.restore();
       }
 
+      // 3. Readable floating combat/energy text popups.
       if (texts.length) {
-        ctx.font = '700 11px ui-monospace, "Cascadia Code", Menlo, Consolas, monospace';
+        ctx.save();
+        ctx.font = '800 11px ui-monospace, "Cascadia Code", Menlo, Consolas, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         for (let i = 0; i < texts.length; i += 1) {
           const txt = texts[i];
           const alpha = 1 - txt.age / txt.duration;
           ctx.globalAlpha = Math.max(0, alpha);
+          ctx.fillStyle = 'rgba(4, 9, 20, 0.85)';
+          ctx.fillText(txt.text, txt.x + 1, txt.y + 1);
           ctx.fillStyle = txt.color;
-          ctx.shadowColor = txt.color;
-          ctx.shadowBlur = 8;
           ctx.fillText(txt.text, txt.x, txt.y);
         }
+        ctx.restore();
       }
-      ctx.restore();
     },
   };
 
@@ -3327,10 +3502,13 @@
           }
         }
 
-        // Record trail node for glowing streak rendering.
+        // Record trail node & emit subtle ember spark behind player-released energy blasts.
         p.trail.push({ x: p.x, y: p.y });
         if (p.trail.length > trailCap) {
           p.trail.shift();
+        }
+        if (p.faction === 'player' && !state.reducedMotion && Math.random() < 0.45) {
+          VfxSystem.spawnBurst(state, p.x, p.y, p.accentRgb, 1, 16, 48, p.angle + Math.PI, 0.9, 0.22);
         }
       }
     },
@@ -3346,8 +3524,11 @@
       for (let i = 0; i < state.projectiles.length; i += 1) {
         const p = state.projectiles[i];
 
-        // Motion trail fading smoothly behind the projectile.
+        // Dual-layer additive motion trail (soft neon ribbon + hot white inner streak).
         if (p.trail.length > 1) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.lineCap = 'round';
           for (let j = 1; j < p.trail.length; j += 1) {
             const t = j / p.trail.length;
             const a = p.trail[j - 1];
@@ -3355,11 +3536,17 @@
             ctx.beginPath();
             ctx.moveTo(a.x, a.y);
             ctx.lineTo(b.x, b.y);
-            ctx.strokeStyle = `rgba(${p.accentRgb}, ${(t * 0.45).toFixed(3)})`;
-            ctx.lineWidth = p.radius * (0.45 + t * 0.9);
-            ctx.lineCap = 'round';
+            ctx.strokeStyle = `rgba(${p.accentRgb}, ${(t * 0.52).toFixed(3)})`;
+            ctx.lineWidth = p.radius * (0.65 + t * 1.25);
             ctx.stroke();
+
+            if (t > 0.35) {
+              ctx.strokeStyle = `rgba(255, 255, 255, ${((t - 0.35) * 0.55).toFixed(3)})`;
+              ctx.lineWidth = p.radius * (t * 0.42);
+              ctx.stroke();
+            }
           }
+          ctx.restore();
         }
 
         ctx.save();
@@ -4359,7 +4546,9 @@
       ctx.clearRect(0, 0, width, height);
       ctx.save();
       if (state.vfx.shakeIntensity > 0.05) {
-        ctx.translate(state.vfx.shakeX, state.vfx.shakeY);
+        ctx.translate(width * 0.5 + state.vfx.shakeX, height * 0.5 + state.vfx.shakeY);
+        ctx.rotate(state.vfx.shakeAngle || 0);
+        ctx.translate(-width * 0.5, -height * 0.5);
       }
       ctx.drawImage(this.staticCanvas, 0, 0, width, height);
 
@@ -4379,17 +4568,16 @@
       VfxRenderer.render(ctx, state);
       ctx.restore();
 
-      // Subtle screen-edge red damage flash vignette (plus pulsing low-time tension during final 10s).
-      let edgeRed = state.damageVignette * 0.44;
-      if (
-        state.view === 'arena' &&
-        state.selectedLevel.countdownChallenge &&
-        state.combatStatus === 'playing' &&
-        state.timeRemaining <= 10 &&
-        state.timeRemaining > 0
-      ) {
-        const urgentPulse = 0.5 + 0.5 * Math.sin(state.elapsed * 9);
-        edgeRed = Math.max(edgeRed, 0.12 + urgentPulse * 0.16);
+      // Subtle screen-edge red damage flash vignette (plus pulsing low-time / low-HP tension).
+      let edgeRed = state.damageVignette * 0.48;
+      if (state.view === 'arena' && state.combatStatus === 'playing') {
+        if (state.player.alive && state.player.hp <= state.player.maxHp * 0.3) {
+          edgeRed = Math.max(edgeRed, 0.1 + (0.5 + 0.5 * Math.sin(state.elapsed * 5.2)) * 0.12);
+        }
+        if (state.selectedLevel.countdownChallenge && state.timeRemaining <= 10 && state.timeRemaining > 0) {
+          const urgentPulse = 0.5 + 0.5 * Math.sin(state.elapsed * 9);
+          edgeRed = Math.max(edgeRed, 0.12 + urgentPulse * 0.16);
+        }
       }
 
       if (edgeRed > 0.02) {
@@ -4404,6 +4592,12 @@
         vig.addColorStop(0, 'rgba(239, 68, 68, 0)');
         vig.addColorStop(1, `rgba(239, 68, 68, ${edgeRed.toFixed(3)})`);
         ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, width, height);
+      }
+
+      // Smooth neon warp transition flash on level entry.
+      if (state.transitionFlash > 0.02) {
+        ctx.fillStyle = `rgba(${state.selectedLevel.accentRgb}, ${(state.transitionFlash * 0.22).toFixed(3)})`;
         ctx.fillRect(0, 0, width, height);
       }
 
@@ -4440,6 +4634,13 @@
           if (p.nx < -0.02) p.nx = 1.02;
           if (p.nx > 1.02) p.nx = -0.02;
         }
+      }
+
+      // Brief tactile hit-stop micro-freeze on dramatic enemy/player destructions.
+      if (state.hitStopTimer > 0) {
+        state.hitStopTimer = Math.max(0, state.hitStopTimer - dt);
+        VfxSystem.update(state, dt * 0.35);
+        return;
       }
 
       ArenaGeometrySystem.update(state, dt);
@@ -5115,6 +5316,7 @@
       this.engine.state.defeatedCount = 0;
       this.engine.state.levelSummary = null;
       this.engine.state.damageVignette = 0;
+      this.engine.state.transitionFlash = this.engine.state.reducedMotion ? 0 : 0.75;
       this.lastScoreSeen = 0;
       this.lastTutorialStep = -1;
       ProjectileSystem.clear(this.engine.state);
