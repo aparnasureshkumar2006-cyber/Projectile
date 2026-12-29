@@ -77,6 +77,14 @@
       accentRgb: '245, 158, 11',
       hullTop: '#3a2d14',
       hullBottom: '#161108',
+      fireCooldown: 2.15,
+      projectileSpeed: 295,
+      projectileRadius: 5,
+      projectileStyle: 'bolt',
+      projectileBounces: 0,
+      projectileSpread: 0,
+      muzzleOffset: 19,
+      leadFactor: 0.18,
     }),
     sentinel: Object.freeze({
       id: 'sentinel',
@@ -93,6 +101,14 @@
       accentRgb: '251, 113, 133',
       hullTop: '#3d1c29',
       hullBottom: '#190b12',
+      fireCooldown: 2.95,
+      projectileSpeed: 225,
+      projectileRadius: 7.5,
+      projectileStyle: 'orb',
+      projectileBounces: 1,
+      projectileSpread: 0.24,
+      muzzleOffset: 23,
+      leadFactor: 0.1,
     }),
     striker: Object.freeze({
       id: 'striker',
@@ -110,6 +126,14 @@
       accentRgb: '192, 132, 252',
       hullTop: '#2e1a47',
       hullBottom: '#120a21',
+      fireCooldown: 2.5,
+      projectileSpeed: 420,
+      projectileRadius: 5.5,
+      projectileStyle: 'lance',
+      projectileBounces: 0,
+      projectileSpread: 0,
+      muzzleOffset: 22,
+      leadFactor: 0.32,
     }),
   });
 
@@ -187,6 +211,21 @@
       dashWindupStart: 2.45,
       dashStart: 3.0,
       dashEnd: 3.42,
+      muzzleChargeWindow: 0.34,
+    }),
+    projectiles: Object.freeze({
+      maxActive: 80,
+      maxLifetime: 5.2,
+      trailLength: 8,
+      speedScalePerLevel: 0.06,
+      cooldownScalePerLevel: 0.06,
+      minCooldownMultiplier: 0.68,
+    }),
+    vfx: Object.freeze({
+      maxParticles: 160,
+      maxRings: 24,
+      shakeDecay: 28,
+      playerHitShake: 5.5,
     }),
     palette: Object.freeze({
       voidOuter: '#050810',
@@ -250,6 +289,8 @@
       animTime: 0,
       bobOffset: 0,
       hasMoved: false,
+      hitFlash: 0,
+      hitsTaken: 0,
       contact: {
         active: false,
         alpha: 0,
@@ -284,6 +325,15 @@
       player: createInitialPlayerState(),
       enemies: [],
       nextEnemyId: 1,
+      projectiles: [],
+      nextProjectileId: 1,
+      vfx: {
+        particles: [],
+        rings: [],
+        shakeIntensity: 0,
+        shakeX: 0,
+        shakeY: 0,
+      },
       viewport: {
         width: 0,
         height: 0,
@@ -355,6 +405,34 @@
       const dy = by - ay;
       const combined = ar + br;
       return dx * dx + dy * dy <= combined * combined;
+    },
+
+    /**
+     * Swept line-segment to circle intersection test.
+     * Prevents fast-moving projectiles from tunneling through the player between frames.
+     */
+    segmentIntersectsCircle(x1, y1, x2, y2, cx, cy, radius) {
+      const segX = x2 - x1;
+      const segY = y2 - y1;
+      const segLenSq = segX * segX + segY * segY;
+
+      let closestX = x1;
+      let closestY = y1;
+
+      if (segLenSq > 1e-8) {
+        let t = ((cx - x1) * segX + (cy - y1) * segY) / segLenSq;
+        t = Math.max(0, Math.min(1, t));
+        closestX = x1 + segX * t;
+        closestY = y1 + segY * t;
+      }
+
+      const dx = cx - closestX;
+      const dy = cy - closestY;
+      return {
+        hit: dx * dx + dy * dy <= radius * radius,
+        pointX: closestX,
+        pointY: closestY,
+      };
     },
 
     /**
@@ -627,6 +705,8 @@
       player.thrust = 0;
       player.bobOffset = 0;
       player.hasMoved = false;
+      player.hitFlash = 0;
+      player.hitsTaken = 0;
       player.contact.active = false;
       player.contact.alpha = 0;
       player.contact.walls = [];
@@ -665,6 +745,8 @@
       } else {
         player.bobOffset = 0;
       }
+
+      player.hitFlash = Math.max(0, player.hitFlash - 4.8 * dt);
 
       const move = input.getMoveVector();
       const {
@@ -898,8 +980,11 @@
       ctx.fillStyle = bodyGrad;
       ctx.fill();
 
-      ctx.strokeStyle = `rgba(${accentRgb}, 0.72)`;
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle =
+        player.hitFlash > 0.15
+          ? `rgba(255, 255, 255, ${(0.72 + player.hitFlash * 0.28).toFixed(3)})`
+          : `rgba(${accentRgb}, 0.72)`;
+      ctx.lineWidth = player.hitFlash > 0.15 ? 2.2 : 1.5;
       ctx.stroke();
 
       // Inner shoulder armor bevel lines.
@@ -993,6 +1078,16 @@
       ctx.restore();
 
       // Optional collision hitbox visualization (toggle via window.ProjectileAbsorb.setDebugHitbox).
+      if (player.hitFlash > 0.04) {
+        ctx.save();
+        ctx.strokeStyle = `rgba(254, 226, 226, ${(player.hitFlash * 0.85).toFixed(3)})`;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(player.x, player.y, r + 5 + (1 - player.hitFlash) * 10, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       if (player.debugHitbox) {
         const box = Collision.getPlayerHitbox(player);
         ctx.save();
@@ -1026,6 +1121,14 @@
     computeScaledHp(baseHp, levelId) {
       const scale = 1 + Math.max(0, levelId - 1) * CONFIG.enemies.hpScalePerLevel;
       return Math.round((baseHp * scale) / 5) * 5;
+    },
+
+    computeFireCooldown(baseCooldown, levelId) {
+      const multiplier = Math.max(
+        CONFIG.projectiles.minCooldownMultiplier,
+        1 - Math.max(0, levelId - 1) * CONFIG.projectiles.cooldownScalePerLevel
+      );
+      return baseCooldown * multiplier;
     },
 
     computeRadius(type, arena) {
@@ -1063,6 +1166,9 @@
         aiState: 'position',
         spawnProgress: 0,
         hitFlash: 0,
+        fireCooldown: this.computeFireCooldown(type.fireCooldown, selectedLevel.id),
+        fireTimer: 0.7 + slotIndex * 0.45,
+        muzzleCharge: 0,
         dashDirX: 0,
         dashDirY: 0,
         accent: type.accent,
@@ -1227,6 +1333,22 @@
 
         if (enemy.spawnProgress < 0.7) {
           continue;
+        }
+
+        // Update firing countdown & muzzle charge telegraph once fully materialized.
+        if (enemy.spawnProgress >= 1) {
+          enemy.fireTimer -= dt;
+          const chargeWindow = CONFIG.enemies.muzzleChargeWindow;
+          enemy.muzzleCharge =
+            enemy.fireTimer <= chargeWindow ? Math.max(0, 1 - enemy.fireTimer / chargeWindow) : 0;
+
+          if (enemy.fireTimer <= 0) {
+            ProjectileSystem.fireFromEnemy(state, enemy, type);
+            enemy.fireTimer = enemy.fireCooldown * (0.9 + Math.random() * 0.2);
+            enemy.muzzleCharge = 0;
+          }
+        } else {
+          enemy.muzzleCharge = 0;
         }
 
         const desired = this.computeAiDesiredVelocity(enemy, type, player, dt);
@@ -1577,6 +1699,20 @@
         } else {
           this.drawDrone(ctx, enemy, type, pulse);
         }
+
+        // Muzzle charge telegraph orb right before firing.
+        if (enemy.muzzleCharge > 0.05) {
+          const chargeR = 3 + enemy.muzzleCharge * 6.5;
+          const mx = type.muzzleOffset;
+          const chargeGrad = ctx.createRadialGradient(mx, 0, 0.5, mx, 0, chargeR * 1.9);
+          chargeGrad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+          chargeGrad.addColorStop(0.45, `rgba(${type.accentRgb}, ${(enemy.muzzleCharge * 0.9).toFixed(3)})`);
+          chargeGrad.addColorStop(1, `rgba(${type.accentRgb}, 0)`);
+          ctx.fillStyle = chargeGrad;
+          ctx.beginPath();
+          ctx.arc(mx, 0, chargeR * 1.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.restore();
 
         // Non-rotating health bar & numeric value.
@@ -1590,6 +1726,447 @@
           ctx.setLineDash([4, 4]);
           ctx.beginPath();
           ctx.arc(enemy.x, enemy.y, enemy.radius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    },
+  };
+
+  /**
+   * VfxSystem module: manages lightweight spark bursts, expanding shockwave rings,
+   * muzzle flashes, wall ricochet ripples, and subtle micro-screen-shake.
+   */
+  const VfxSystem = {
+    clear(state) {
+      state.vfx.particles.length = 0;
+      state.vfx.rings.length = 0;
+      state.vfx.shakeIntensity = 0;
+      state.vfx.shakeX = 0;
+      state.vfx.shakeY = 0;
+    },
+
+    addShake(state, amount) {
+      if (state.reducedMotion) return;
+      state.vfx.shakeIntensity = Math.min(9, Math.max(state.vfx.shakeIntensity, amount));
+    },
+
+    spawnRing(state, x, y, startRadius, endRadius, rgb, duration = 0.28, lineWidth = 2) {
+      if (state.vfx.rings.length >= CONFIG.vfx.maxRings) {
+        state.vfx.rings.shift();
+      }
+      state.vfx.rings.push({
+        x,
+        y,
+        startRadius,
+        endRadius,
+        rgb,
+        age: 0,
+        duration,
+        lineWidth,
+      });
+    },
+
+    spawnBurst(state, x, y, rgb, count, speedMin, speedMax, dirAngle = 0, spread = Math.PI * 2, lifeMax = 0.36) {
+      const particles = state.vfx.particles;
+      for (let i = 0; i < count; i += 1) {
+        if (particles.length >= CONFIG.vfx.maxParticles) {
+          particles.shift();
+        }
+        const angle = dirAngle + (Math.random() - 0.5) * spread;
+        const speed = speedMin + Math.random() * (speedMax - speedMin);
+        const life = 0.16 + Math.random() * (lifeMax - 0.16);
+        particles.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          size: 1.5 + Math.random() * 2.4,
+          age: 0,
+          life,
+          rgb,
+        });
+      }
+    },
+
+    muzzleFlash(state, x, y, angle, rgb) {
+      this.spawnRing(state, x, y, 2, 16, rgb, 0.16, 1.8);
+      this.spawnBurst(state, x, y, rgb, 5, 65, 165, angle, 0.9, 0.22);
+    },
+
+    wallImpact(state, x, y, normalX, normalY, rgb, bounced) {
+      const normalAngle = Math.atan2(normalY, normalX);
+      this.spawnRing(state, x, y, 2, bounced ? 20 : 14, rgb, 0.22, bounced ? 1.8 : 1.4);
+      this.spawnBurst(state, x, y, rgb, bounced ? 7 : 6, 55, 175, normalAngle, Math.PI * 0.85, 0.3);
+    },
+
+    playerHit(state, x, y, rgb) {
+      this.spawnRing(state, x, y, 6, 36, rgb, 0.3, 2.4);
+      this.spawnRing(state, x, y, 3, 22, '248, 250, 252', 0.18, 1.6);
+      this.spawnBurst(state, x, y, rgb, 12, 95, 260, 0, Math.PI * 2, 0.42);
+      this.spawnBurst(state, x, y, '240, 249, 255', 5, 60, 180, 0, Math.PI * 2, 0.25);
+      this.addShake(state, CONFIG.vfx.playerHitShake);
+    },
+
+    update(state, dt) {
+      const { particles, rings } = state.vfx;
+
+      for (let i = particles.length - 1; i >= 0; i -= 1) {
+        const p = particles[i];
+        p.age += dt;
+        if (p.age >= p.life) {
+          particles.splice(i, 1);
+          continue;
+        }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vx *= 0.92;
+        p.vy *= 0.92;
+      }
+
+      for (let i = rings.length - 1; i >= 0; i -= 1) {
+        const r = rings[i];
+        r.age += dt;
+        if (r.age >= r.duration) {
+          rings.splice(i, 1);
+        }
+      }
+
+      if (state.vfx.shakeIntensity > 0.05) {
+        const s = state.vfx.shakeIntensity;
+        state.vfx.shakeX = (Math.random() - 0.5) * 2 * s;
+        state.vfx.shakeY = (Math.random() - 0.5) * 2 * s;
+        state.vfx.shakeIntensity = Math.max(0, s - CONFIG.vfx.shakeDecay * dt);
+      } else {
+        state.vfx.shakeIntensity = 0;
+        state.vfx.shakeX = 0;
+        state.vfx.shakeY = 0;
+      }
+    },
+  };
+
+  /**
+   * VfxRenderer module: renders crisp expanding impact rings and glowing sparks.
+   */
+  const VfxRenderer = {
+    render(ctx, state) {
+      const { particles, rings } = state.vfx;
+      if (!particles.length && !rings.length) return;
+
+      ctx.save();
+      for (let i = 0; i < rings.length; i += 1) {
+        const r = rings[i];
+        const t = r.age / r.duration;
+        const radius = r.startRadius + (r.endRadius - r.startRadius) * (1 - (1 - t) * (1 - t));
+        const alpha = 1 - t;
+
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, radius, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${r.rgb}, ${(alpha * 0.85).toFixed(3)})`;
+        ctx.lineWidth = r.lineWidth * (0.4 + 0.6 * alpha);
+        ctx.stroke();
+      }
+
+      for (let i = 0; i < particles.length; i += 1) {
+        const p = particles[i];
+        const alpha = 1 - p.age / p.life;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * (0.45 + 0.55 * alpha), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${p.rgb}, ${alpha.toFixed(3)})`;
+        ctx.fill();
+      }
+      ctx.restore();
+    },
+  };
+
+  /**
+   * ProjectileSystem module: spawns enemy energy bullets aimed at the player with subtle
+   * predictive leading, checks swept player collision, keeps every projectile strictly
+   * inside the chamfered arena, and handles ricochets and impact visual effects.
+   */
+  const ProjectileSystem = {
+    clear(state) {
+      state.projectiles.length = 0;
+    },
+
+    spawn(state, options) {
+      if (state.projectiles.length >= CONFIG.projectiles.maxActive) {
+        state.projectiles.shift();
+      }
+
+      const speed = options.speed;
+      const angle = options.angle;
+      const radius = options.radius || 5;
+
+      const proj = {
+        id: state.nextProjectileId,
+        ownerId: options.ownerId ?? null,
+        style: options.style || 'bolt',
+        x: options.x,
+        y: options.y,
+        prevX: options.x,
+        prevY: options.y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        speed,
+        angle,
+        radius,
+        accent: options.accent || '#38bdf8',
+        accentRgb: options.accentRgb || '56, 189, 248',
+        age: 0,
+        maxLifetime: options.maxLifetime || CONFIG.projectiles.maxLifetime,
+        bouncesLeft: options.bouncesLeft ?? 0,
+        trail: [{ x: options.x, y: options.y }],
+      };
+
+      state.nextProjectileId += 1;
+      Collision.resolveCircleArena(proj, state.arena);
+      state.projectiles.push(proj);
+      return proj;
+    },
+
+    fireFromEnemy(state, enemy, type) {
+      const { player, selectedLevel } = state;
+      const levelBoost = 1 + Math.max(0, selectedLevel.id - 1) * CONFIG.projectiles.speedScalePerLevel;
+      const speed = type.projectileSpeed * levelBoost;
+
+      // Predict a modest fraction of player motion for realistic dynamic aiming.
+      const dist = Math.hypot(player.x - enemy.x, player.y - enemy.y);
+      const travelTime = Math.min(0.65, dist / speed);
+      const aimX = player.x + player.vx * travelTime * type.leadFactor;
+      const aimY = player.y + player.vy * travelTime * type.leadFactor;
+      const baseAngle = Math.atan2(aimY - enemy.y, aimX - enemy.x);
+
+      const scale = type.radius > 0 ? enemy.radius / type.radius : 1;
+      const muzzleDist = type.muzzleOffset * scale;
+      const muzzleX = enemy.x + Math.cos(baseAngle) * muzzleDist;
+      const muzzleY = enemy.y + Math.sin(baseAngle) * muzzleDist;
+
+      VfxSystem.muzzleFlash(state, muzzleX, muzzleY, baseAngle, type.accentRgb);
+
+      if (type.id === 'sentinel' && type.projectileSpread > 0) {
+        // Sentinel fires twin heavy energy orbs angled symmetrically toward the player.
+        const offsets = [-type.projectileSpread * 0.5, type.projectileSpread * 0.5];
+        for (let i = 0; i < offsets.length; i += 1) {
+          this.spawn(state, {
+            ownerId: enemy.id,
+            style: type.projectileStyle,
+            x: muzzleX,
+            y: muzzleY,
+            angle: baseAngle + offsets[i],
+            speed,
+            radius: type.projectileRadius,
+            accent: type.accent,
+            accentRgb: type.accentRgb,
+            bouncesLeft: type.projectileBounces,
+          });
+        }
+        return;
+      }
+
+      this.spawn(state, {
+        ownerId: enemy.id,
+        style: type.projectileStyle,
+        x: muzzleX,
+        y: muzzleY,
+        angle: baseAngle,
+        speed,
+        radius: type.projectileRadius,
+        accent: type.accent,
+        accentRgb: type.accentRgb,
+        bouncesLeft: type.projectileBounces,
+      });
+    },
+
+    syncToResize(state, prevArena) {
+      if (!state.projectiles.length) return;
+      const { arena } = state;
+
+      for (let i = 0; i < state.projectiles.length; i += 1) {
+        const p = state.projectiles[i];
+        if (prevArena && prevArena.width > 0 && prevArena.height > 0) {
+          const relX = (p.x - prevArena.x) / prevArena.width;
+          const relY = (p.y - prevArena.y) / prevArena.height;
+          p.x = arena.x + Math.min(Math.max(relX, 0), 1) * arena.width;
+          p.y = arena.y + Math.min(Math.max(relY, 0), 1) * arena.height;
+          p.prevX = p.x;
+          p.prevY = p.y;
+          p.trail.length = 0;
+          p.trail.push({ x: p.x, y: p.y });
+        }
+        Collision.resolveCircleArena(p, arena);
+      }
+    },
+
+    update(state, dt) {
+      if (state.view !== 'arena' || !state.projectiles.length) return;
+
+      const { projectiles, player, arena } = state;
+      const trailCap = state.reducedMotion ? 3 : CONFIG.projectiles.trailLength;
+
+      for (let i = projectiles.length - 1; i >= 0; i -= 1) {
+        const p = projectiles[i];
+        p.age += dt;
+        if (p.age >= p.maxLifetime) {
+          VfxSystem.spawnRing(state, p.x, p.y, 2, p.radius * 2.2, p.accentRgb, 0.2, 1.4);
+          projectiles.splice(i, 1);
+          continue;
+        }
+
+        // Preserve velocity before arena clamping so bounce reflection uses exact incident vector.
+        const preVx = p.vx;
+        const preVy = p.vy;
+        p.prevX = p.x;
+        p.prevY = p.y;
+
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+
+        // 1. Accurate swept collision against the player hitbox (prevents tunneling).
+        const hitTest = Collision.segmentIntersectsCircle(
+          p.prevX,
+          p.prevY,
+          p.x,
+          p.y,
+          player.x,
+          player.y,
+          player.radius + p.radius
+        );
+
+        if (hitTest.hit) {
+          player.hitFlash = 1;
+          player.hitsTaken += 1;
+          VfxSystem.playerHit(state, hitTest.pointX, hitTest.pointY, p.accentRgb);
+          projectiles.splice(i, 1);
+          continue;
+        }
+
+        // 2. Exact chamfered arena containment (straight walls + 45-degree corner planes).
+        const wallHit = Collision.resolveCircleArena(p, arena);
+        if (wallHit.collided) {
+          if (p.bouncesLeft > 0) {
+            p.bouncesLeft -= 1;
+            const nx = wallHit.normalX;
+            const ny = wallHit.normalY;
+            const dot = preVx * nx + preVy * ny;
+            p.vx = preVx - 2 * dot * nx;
+            p.vy = preVy - 2 * dot * ny;
+            p.angle = Math.atan2(p.vy, p.vx);
+            VfxSystem.wallImpact(state, wallHit.pointX, wallHit.pointY, nx, ny, p.accentRgb, true);
+          } else {
+            VfxSystem.wallImpact(state, wallHit.pointX, wallHit.pointY, wallHit.normalX, wallHit.normalY, p.accentRgb, false);
+            projectiles.splice(i, 1);
+            continue;
+          }
+        }
+
+        // Record trail node for glowing streak rendering.
+        p.trail.push({ x: p.x, y: p.y });
+        if (p.trail.length > trailCap) {
+          p.trail.shift();
+        }
+      }
+    },
+  };
+
+  /**
+   * ProjectileRenderer module: renders glowing trails, plasma orbs, energy bolts, and lance streaks.
+   */
+  const ProjectileRenderer = {
+    render(ctx, state) {
+      if (state.view !== 'arena' || !state.projectiles.length) return;
+
+      for (let i = 0; i < state.projectiles.length; i += 1) {
+        const p = state.projectiles[i];
+
+        // Motion trail fading smoothly behind the projectile.
+        if (p.trail.length > 1) {
+          for (let j = 1; j < p.trail.length; j += 1) {
+            const t = j / p.trail.length;
+            const a = p.trail[j - 1];
+            const b = p.trail[j];
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.strokeStyle = `rgba(${p.accentRgb}, ${(t * 0.45).toFixed(3)})`;
+            ctx.lineWidth = p.radius * (0.45 + t * 0.9);
+            ctx.lineCap = 'round';
+            ctx.stroke();
+          }
+        }
+
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.angle);
+
+        // Outer neon aura glow.
+        const haloR = p.radius * (p.style === 'orb' ? 2.65 : 2.35);
+        const halo = ctx.createRadialGradient(0, 0, 1, 0, 0, haloR);
+        halo.addColorStop(0, `rgba(${p.accentRgb}, 0.85)`);
+        halo.addColorStop(0.45, `rgba(${p.accentRgb}, 0.28)`);
+        halo.addColorStop(1, `rgba(${p.accentRgb}, 0)`);
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(0, 0, haloR, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (p.style === 'orb') {
+          // Sentinel plasma orb with rotating highlight ring feel.
+          ctx.fillStyle = p.accent;
+          ctx.beginPath();
+          ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(0, 0, p.radius * 0.72, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.fillStyle = '#fff1f2';
+          ctx.beginPath();
+          ctx.arc(0.8, 0, p.radius * 0.42, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (p.style === 'lance') {
+          // Striker elongated high-velocity energy lance.
+          ctx.fillStyle = p.accent;
+          ctx.beginPath();
+          ctx.moveTo(p.radius * 2.5, 0);
+          ctx.lineTo(-p.radius * 0.6, -p.radius * 0.78);
+          ctx.lineTo(-p.radius * 2.4, 0);
+          ctx.lineTo(-p.radius * 0.6, p.radius * 0.78);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = '#faf5ff';
+          ctx.beginPath();
+          ctx.moveTo(p.radius * 1.9, 0);
+          ctx.lineTo(-p.radius * 0.9, -p.radius * 0.34);
+          ctx.lineTo(-p.radius * 0.9, p.radius * 0.34);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          // Drone sleek capsule energy bolt.
+          ctx.fillStyle = p.accent;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, p.radius * 1.75, p.radius * 0.92, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#fffbeb';
+          ctx.beginPath();
+          ctx.ellipse(p.radius * 0.35, 0, p.radius * 0.9, p.radius * 0.42, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.restore();
+
+        // Optional hitbox debug ring.
+        if (state.player.debugHitbox) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(52, 211, 153, 0.9)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }
@@ -1660,6 +2237,7 @@
 
       PlayerSystem.syncToResize(state, prevArena);
       EnemySystem.syncToResize(state, prevArena);
+      ProjectileSystem.syncToResize(state, prevArena);
     },
   };
 
@@ -2092,7 +2670,7 @@
         ctx.fillText('WASD / ARROWS TO MOVE', centerX, y + height - 12);
       }
 
-      const loopLabel = `HOSTILES ${state.enemies.length} · POS ${Math.round(state.player.x - x)},${Math.round(state.player.y - y)}`;
+      const loopLabel = `HOSTILES ${state.enemies.length} · SHOTS ${state.projectiles.length} · HITS ${state.player.hitsTaken}`;
       ctx.textAlign = 'right';
       ctx.fillStyle = CONFIG.palette.textMuted;
       ctx.fillText(loopLabel, x + width - 18, y + height - 12);
@@ -2104,6 +2682,10 @@
       const { width, height } = state.viewport;
 
       ctx.clearRect(0, 0, width, height);
+      ctx.save();
+      if (state.vfx.shakeIntensity > 0.05) {
+        ctx.translate(state.vfx.shakeX, state.vfx.shakeY);
+      }
       ctx.drawImage(this.staticCanvas, 0, 0, width, height);
 
       this.drawAmbientParticles(ctx, state);
@@ -2116,7 +2698,10 @@
       this.drawContainmentRings(ctx, state);
       this.drawCenterReticle(ctx, state);
       EnemyRenderer.render(ctx, state);
+      ProjectileRenderer.render(ctx, state);
       PlayerRenderer.render(ctx, state);
+      VfxRenderer.render(ctx, state);
+      ctx.restore();
       this.drawArenaReadout(ctx, state);
     }
 
@@ -2154,6 +2739,8 @@
 
       PlayerSystem.update(state, input, dt);
       EnemySystem.update(state, dt);
+      ProjectileSystem.update(state, dt);
+      VfxSystem.update(state, dt);
     },
   };
 
@@ -2305,6 +2892,8 @@
     startGame() {
       this.closeModal(false);
       this.engine.state.view = 'arena';
+      ProjectileSystem.clear(this.engine.state);
+      VfxSystem.clear(this.engine.state);
       PlayerSystem.spawnAtBottomCenter(this.engine.state);
       EnemySystem.spawnWaveForLevel(this.engine.state);
       this.engine.input.setEnabled(true);
@@ -2324,6 +2913,8 @@
     openMenu() {
       this.closeModal(false);
       this.engine.state.view = 'menu';
+      ProjectileSystem.clear(this.engine.state);
+      VfxSystem.clear(this.engine.state);
       this.engine.input.setEnabled(false);
 
       this.elements.arenaHeader?.classList.add('is-hidden');
@@ -2517,6 +3108,11 @@
         list: () => engine.state.enemies.map((e) => ({ ...e })),
         damage: (id, amount) => EnemySystem.damageEnemy(engine.state, id, amount),
         respawn: () => EnemySystem.spawnWaveForLevel(engine.state),
+      }),
+      projectiles: Object.freeze({
+        list: () => engine.state.projectiles.map((p) => ({ ...p, trail: p.trail.slice() })),
+        clear: () => ProjectileSystem.clear(engine.state),
+        spawn: (options) => ProjectileSystem.spawn(engine.state, options),
       }),
       setDebugHitbox(enabled) {
         engine.state.player.debugHitbox = Boolean(enabled);
