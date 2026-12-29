@@ -4,6 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <meta name="theme-color" content="#050810">
+  <meta name="description" content="Projectile Absorb — A responsive neon 2D HTML5 Canvas arcade game. Hold SPACE to absorb incoming energy projectiles with your shield, then press E to launch them back at enemies.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23050810'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%2338bdf8' stroke-width='3' stroke-dasharray='8 5'/%3E%3Cpolygon points='32,14 48,32 32,50 16,32' fill='%232dd4bf' fill-opacity='0.25' stroke='%232dd4bf' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23e0f2fe'/%3E%3C/svg%3E">
   <title>Projectile Absorb</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -334,8 +336,8 @@
                 <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
               </svg>
             </div>
-            <h3>Navigate</h3>
-            <p>Position your core inside the containment grid to track incoming vectors with precision.</p>
+            <h3>Move &amp; Evade</h3>
+            <p>Pilot your robotic core with WASD or Arrow keys to dodge volleys and navigate shifting arena walls and platforms.</p>
           </article>
 
           <article class="info-card">
@@ -346,8 +348,8 @@
                 <path d="M4 4l4 4M20 4l-4 4M4 20l4-4M20 20l-4-4" />
               </svg>
             </div>
-            <h3>Absorb</h3>
-            <p>Align your absorption field with matching energy projectiles to neutralize them and build charge.</p>
+            <h3>Absorb (Space)</h3>
+            <p>Hold SPACE to project your glowing energy shield. Only while active does it intercept enemy shots and store them as orbiting energy orbs.</p>
           </article>
 
           <article class="info-card">
@@ -356,8 +358,8 @@
                 <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8Z" />
               </svg>
             </div>
-            <h3>Overcharge</h3>
-            <p>Chain consecutive absorptions to amplify your sector multiplier and sustain peak resonance.</p>
+            <h3>Release (E)</h3>
+            <p>Press E to launch a homing energy blast at the locked-on enemy. Firing at MAX capacity unleashes a golden overcharged shot for bonus damage.</p>
           </article>
 
           <article class="info-card">
@@ -367,12 +369,12 @@
                 <path d="M9.5 12.5l1.8 1.8 3.7-3.8" />
               </svg>
             </div>
-            <h3>Survive</h3>
-            <p>Evade hostile anomalies as sector intensity escalates across all five arena protocols.</p>
+            <h3>Beat the Clock</h3>
+            <p>Clear every enemy before the countdown reaches zero. Taking hits grants brief invulnerability; earn bonuses for absorbs, speed, and flawless clears.</p>
           </article>
         </div>
 
-        <div class="controls-strip" aria-label="Planned controls">
+        <div class="controls-strip" aria-label="Game controls">
           <div class="control-item">
             <span class="key-badge">WASD</span>
             <span class="key-badge">Arrows</span>
@@ -380,15 +382,23 @@
           </div>
           <div class="control-item">
             <span class="key-badge">Space</span>
-            <span class="control-desc">Hold · Absorb Shield</span>
+            <span class="control-desc">Hold · Absorb</span>
           </div>
           <div class="control-item">
             <span class="key-badge">E</span>
-            <span class="control-desc">Release Energy</span>
+            <span class="control-desc">Release</span>
+          </div>
+          <div class="control-item">
+            <span class="key-badge">R</span>
+            <span class="control-desc">Restart</span>
+          </div>
+          <div class="control-item">
+            <span class="key-badge">M</span>
+            <span class="control-desc">Mute</span>
           </div>
           <div class="control-item">
             <span class="key-badge">Esc</span>
-            <span class="control-desc">Close Panel / Menu</span>
+            <span class="control-desc">Menu / Close</span>
           </div>
         </div>
 

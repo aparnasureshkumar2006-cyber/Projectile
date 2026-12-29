@@ -608,16 +608,16 @@ body {
 /* Prominent Level 2 Countdown Challenge Timer */
 .challenge-timer {
   position: fixed;
-  top: clamp(72px, 10.6vh, 92px);
+  top: clamp(72px, 10.6vh, 88px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 14;
-  min-width: clamp(190px, 26vw, 270px);
-  padding: 6px 16px 8px;
+  min-width: clamp(188px, 24vw, 250px);
+  padding: 4px 14px 6px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   background: linear-gradient(160deg, rgba(6, 16, 34, 0.88) 0%, rgba(4, 10, 22, 0.9) 100%);
   border: 1px solid rgba(45, 212, 191, 0.48);
   border-radius: 12px;

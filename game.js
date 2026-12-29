@@ -4497,7 +4497,7 @@
    * Viewport module: manages responsive sizing, DPR scaling, and arena bounds.
    */
   const Viewport = {
-    computeArenaBounds(width, height) {
+    computeArenaBounds(width, height, options = {}) {
       const {
         minPaddingX,
         minPaddingY,
@@ -4509,11 +4509,13 @@
       } = CONFIG.layout;
 
       const isCompact = width <= 820;
+      const isChallenge = Boolean(options?.countdownChallenge);
       const padX = Math.max(minPaddingX, Math.round(width * (width <= compactBreakpoint ? 0.032 : 0.036)));
       const padBottom = Math.max(52, Math.round(height * 0.072));
-      const padTop = isCompact
+      const baseTop = isCompact
         ? Math.max(126, Math.round(height * 0.165))
         : Math.max(headerReserveTop + 26, Math.round(height * 0.118));
+      const padTop = isChallenge ? baseTop + (isCompact ? 54 : 52) : baseTop;
 
       const arenaWidth = Math.max(200, width - padX * 2);
       const arenaHeight = Math.max(200, height - padTop - padBottom);
@@ -4554,7 +4556,9 @@
       state.viewport.width = width;
       state.viewport.height = height;
       state.viewport.dpr = dpr;
-      state.arena = this.computeArenaBounds(width, height);
+      state.arena = this.computeArenaBounds(width, height, {
+        countdownChallenge: state.view === 'arena' && Boolean(state.selectedLevel.countdownChallenge),
+      });
 
       ArenaGeometrySystem.syncPositions(state, 0);
       PlayerSystem.syncToResize(state, prevArena);
@@ -5943,6 +5947,7 @@
       this.lastTutorialStep = -1;
       ProjectileSystem.clear(this.engine.state);
       VfxSystem.clear(this.engine.state);
+      this.engine.handleResize();
       ArenaGeometrySystem.buildForLevel(this.engine.state);
       PlayerSystem.spawnAtBottomCenter(this.engine.state);
       EnemySystem.spawnWaveForLevel(this.engine.state);
@@ -5984,6 +5989,7 @@
       ProjectileSystem.clear(this.engine.state);
       VfxSystem.clear(this.engine.state);
       ArenaGeometrySystem.clear(this.engine.state);
+      this.engine.handleResize();
       this.engine.input.setEnabled(false);
       AudioEngine.setMusicMode('menu');
       AudioEngine.playUiClick();
