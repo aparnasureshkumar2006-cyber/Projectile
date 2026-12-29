@@ -24,34 +24,52 @@
       <div class="scanlines"></div>
     </div>
 
-    <!-- Minimal Arena HUD Header (visible after Start Game) -->
-    <header class="arena-header is-hidden" id="arena-header" aria-label="Arena Header" aria-hidden="true">
-      <div class="title-lockup">
-        <span class="title-mark" aria-hidden="true"></span>
-        <span class="header-title">Projectile Absorb</span>
+    <!-- Futuristic Neon Arena HUD (visible after Start Game) -->
+    <header class="arena-header is-hidden" id="arena-header" aria-label="Game HUD" aria-hidden="true">
+      <!-- Left: Player Health -->
+      <div class="hud-module hp-hud" id="hp-hud" aria-label="Player Health">
+        <div class="hud-row-top">
+          <span class="hud-label">Health</span>
+          <span class="invuln-tag" id="hud-invuln-tag" hidden>INVULN</span>
+          <span class="hud-value" id="hud-hp-value">100 / 100</span>
+        </div>
+        <div class="hp-bar-track" role="progressbar" aria-label="Player health" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" id="hud-hp-track">
+          <div class="hp-bar-fill" id="hud-hp-fill"></div>
+        </div>
+        <div class="hud-sub-row">
+          <span class="hud-micro">HULL INTEGRITY</span>
+          <span class="hud-micro-accent" id="hud-hp-pct">100%</span>
+        </div>
       </div>
 
-      <!-- Combat Status HUD: HP, Energy Storage & Score -->
-      <div class="combat-hud" id="combat-hud" aria-label="Combat HUD">
-        <div class="hp-hud" id="hp-hud" aria-label="Player Health">
-          <div class="hud-row-top">
-            <span class="hud-label">Hull HP</span>
-            <span class="hud-value" id="hud-hp-value">100 / 100</span>
-          </div>
-          <div class="hp-bar-track" role="progressbar" aria-label="Player health" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" id="hud-hp-track">
-            <div class="hp-bar-fill" id="hud-hp-fill"></div>
-          </div>
-          <div class="hp-hud-meta">
-            <span class="invuln-tag" id="hud-invuln-tag" hidden>SHIELDED</span>
-            <span class="score-chip">SCORE <strong id="hud-score-value">0</strong></span>
-          </div>
+      <!-- Center: Current Level, Countdown Timer & Score -->
+      <div class="hud-module mission-hud" id="mission-hud" aria-label="Mission Status">
+        <div class="mission-cell mission-level">
+          <span class="hud-label">Level</span>
+          <strong class="mission-value accent-sector" id="hud-level-value">01</strong>
+          <span class="mission-sub" id="hud-level-name">Initiation</span>
         </div>
+        <span class="mission-divider" aria-hidden="true"></span>
+        <div class="mission-cell mission-timer" id="hud-timer-box" aria-live="off">
+          <span class="hud-label">Time</span>
+          <strong class="mission-value timer-value" id="hud-timer-value">01:00</strong>
+          <span class="mission-sub" id="hud-timer-state">ACTIVE</span>
+        </div>
+        <span class="mission-divider" aria-hidden="true"></span>
+        <div class="mission-cell mission-score">
+          <span class="hud-label">Score</span>
+          <strong class="mission-value score-value" id="hud-score-value">0</strong>
+          <span class="mission-sub">BEST <span id="hud-best-value">0</span></span>
+        </div>
+      </div>
 
-        <div class="energy-hud" id="energy-hud" aria-label="Stored Energy HUD">
+      <!-- Right: Stored Energy & Menu -->
+      <div class="hud-right-group">
+        <div class="hud-module energy-hud" id="energy-hud" aria-label="Stored Energy">
           <div class="energy-hud-top">
             <span class="energy-hud-label">Energy</span>
-            <span class="energy-hud-count" id="hud-energy-value">0 / 100</span>
             <span class="energy-max-badge" id="hud-max-badge" hidden>MAX</span>
+            <span class="energy-hud-count" id="hud-energy-value">0 / 100</span>
           </div>
           <div class="energy-bar-track" role="progressbar" aria-label="Stored energy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="hud-energy-track">
             <div class="energy-bar-fill" id="hud-energy-fill"></div>
@@ -61,18 +79,32 @@
             <span class="absorbed-counter">ABS <strong id="hud-absorbed-count">0</strong></span>
           </div>
         </div>
-      </div>
 
-      <div class="header-actions">
-        <div class="status-pill" aria-live="polite">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span id="arena-status">LVL 01 · Initiation</span>
-        </div>
-        <button type="button" class="chip-btn" id="btn-back-menu" aria-label="Return to main menu">
+        <button type="button" class="chip-btn hud-menu-btn" id="btn-back-menu" aria-label="Return to main menu">
           Menu
         </button>
       </div>
     </header>
+
+    <!-- Bottom Neon Controls Dock (visible after Start Game) -->
+    <aside class="controls-dock is-hidden" id="controls-dock" aria-label="Active Controls" aria-hidden="true">
+      <div class="dock-control dock-move">
+        <span class="dock-key">WASD</span>
+        <span class="dock-label">Move</span>
+      </div>
+      <span class="dock-sep" aria-hidden="true"></span>
+      <div class="dock-control dock-absorb" id="hud-ctrl-absorb">
+        <span class="dock-key key-absorb">SPACE</span>
+        <span class="dock-label">Absorb</span>
+        <span class="dock-state" id="hud-absorb-state">Hold</span>
+      </div>
+      <span class="dock-sep" aria-hidden="true"></span>
+      <div class="dock-control dock-release is-empty" id="hud-ctrl-release">
+        <span class="dock-key key-release">E</span>
+        <span class="dock-label">Release</span>
+        <span class="dock-state" id="hud-release-state">Empty</span>
+      </div>
+    </aside>
 
     <!-- Futuristic Neon Main Menu -->
     <section class="menu-overlay is-open" id="main-menu" aria-label="Main Menu">

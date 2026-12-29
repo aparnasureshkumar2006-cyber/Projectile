@@ -12,6 +12,7 @@
       name: 'Initiation',
       difficulty: 'Rookie',
       rating: 1,
+      timeLimit: 60,
       accent: '#38bdf8',
       accentRgb: '56, 189, 248',
       description: 'Calm containment grid built for precision calibration and basic flow.',
@@ -22,6 +23,7 @@
       name: 'Crossfire',
       difficulty: 'Standard',
       rating: 2,
+      timeLimit: 75,
       accent: '#2dd4bf',
       accentRgb: '45, 212, 191',
       description: 'Dual-axis energy vectors demanding rhythmic positioning and focus.',
@@ -32,6 +34,7 @@
       name: 'Velocity',
       difficulty: 'Tactical',
       rating: 3,
+      timeLimit: 90,
       accent: '#818cf8',
       accentRgb: '129, 140, 248',
       description: 'High-tempo harmonic rings that reward rapid reaction timing.',
@@ -42,6 +45,7 @@
       name: 'Overdrive',
       difficulty: 'Intense',
       rating: 4,
+      timeLimit: 105,
       accent: '#f59e0b',
       accentRgb: '245, 158, 11',
       description: 'Volatile arena flux with escalating pulse cadence and dense lanes.',
@@ -52,6 +56,7 @@
       name: 'Singularity',
       difficulty: 'Apex',
       rating: 5,
+      timeLimit: 120,
       accent: '#fb7185',
       accentRgb: '251, 113, 133',
       description: 'Extreme resonance sector engineered for peak absorption mastery.',
@@ -369,6 +374,8 @@
       running: false,
       view: 'menu',
       combatStatus: 'idle',
+      defeatReason: null,
+      timeRemaining: defaultLevel.timeLimit,
       outcomeTimer: 0,
       score: 0,
       bestScore: savedBest,
@@ -3127,12 +3134,12 @@
         maxChamfer,
       } = CONFIG.layout;
 
-      const isCompact = width <= compactBreakpoint;
-      const padX = Math.max(minPaddingX, Math.round(width * (isCompact ? 0.032 : 0.04)));
-      const padBottom = Math.max(minPaddingY, Math.round(height * (isCompact ? 0.03 : 0.042)));
+      const isCompact = width <= 820;
+      const padX = Math.max(minPaddingX, Math.round(width * (width <= compactBreakpoint ? 0.032 : 0.036)));
+      const padBottom = Math.max(52, Math.round(height * 0.072));
       const padTop = isCompact
-        ? Math.max(108, Math.round(height * 0.13))
-        : Math.max(headerReserveTop + 26, Math.round(height * 0.115));
+        ? Math.max(126, Math.round(height * 0.165))
+        : Math.max(headerReserveTop + 26, Math.round(height * 0.118));
 
       const arenaWidth = Math.max(200, width - padX * 2);
       const arenaHeight = Math.max(200, height - padTop - padBottom);
@@ -3606,21 +3613,6 @@
 
       const { player } = state;
 
-      if (width >= 480) {
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'bottom';
-        if (!player.hasMoved) {
-          ctx.fillStyle = `rgba(${state.selectedLevel.accentRgb}, 0.65)`;
-          ctx.fillText('WASD MOVE · SPACE SHIELD · E RELEASE', centerX, y + height - 12);
-        } else if (!player.hasAbsorbed) {
-          ctx.fillStyle = 'rgba(45, 212, 191, 0.78)';
-          ctx.fillText('HOLD SPACE TO ABSORB PROJECTILES', centerX, y + height - 12);
-        } else if (player.storedEnergy > 0 && !player.hasReleased) {
-          ctx.fillStyle = player.storedEnergy >= player.maxEnergy ? '#fde047' : '#5eead4';
-          ctx.fillText('PRESS E TO RELEASE ENERGY', centerX, y + height - 12);
-        }
-      }
-
       const loopLabel = `ORBS ${player.energyOrbs.length}/${player.maxOrbs} · HOSTILES ${state.enemies.length} · HITS ${player.hitsTaken}`;
       ctx.textAlign = 'right';
       ctx.textBaseline = 'bottom';
@@ -3710,6 +3702,18 @@
       EnemySystem.update(state, dt);
       ProjectileSystem.update(state, dt);
       VfxSystem.update(state, dt);
+
+      // Update countdown timer during active combat.
+      if (state.view === 'arena' && state.combatStatus === 'playing') {
+        state.timeRemaining = Math.max(0, state.timeRemaining - dt);
+        if (state.timeRemaining <= 0) {
+          state.combatStatus = 'defeat';
+          state.defeatReason = 'timeout';
+          state.outcomeTimer = 0.55;
+          VfxSystem.spawnText(state, state.arena.centerX, state.arena.centerY, 'TIME UP', '#fb7185');
+          VfxSystem.addShake(state, 6);
+        }
+      }
     },
   };
 
@@ -3728,6 +3732,18 @@
         menuOverlay: document.getElementById('main-menu'),
         menuPanel: document.getElementById('menu-panel'),
         arenaHeader: document.getElementById('arena-header'),
+        controlsDock: document.getElementById('controls-dock'),
+        hudLevelValue: document.getElementById('hud-level-value'),
+        hudLevelName: document.getElementById('hud-level-name'),
+        hudTimerBox: document.getElementById('hud-timer-box'),
+        hudTimerValue: document.getElementById('hud-timer-value'),
+        hudTimerState: document.getElementById('hud-timer-state'),
+        hudBestValue: document.getElementById('hud-best-value'),
+        hudHpPct: document.getElementById('hud-hp-pct'),
+        hudCtrlAbsorb: document.getElementById('hud-ctrl-absorb'),
+        hudAbsorbState: document.getElementById('hud-absorb-state'),
+        hudCtrlRelease: document.getElementById('hud-ctrl-release'),
+        hudReleaseState: document.getElementById('hud-release-state'),
         arenaStatus: document.getElementById('arena-status'),
         menuSelectedLevel: document.getElementById('menu-selected-level'),
         energyHud: document.getElementById('energy-hud'),
@@ -3790,6 +3806,9 @@
       if (this.elements.hudHpValue) {
         this.elements.hudHpValue.textContent = `${Math.ceil(player.hp)} / ${player.maxHp}`;
       }
+      if (this.elements.hudHpPct) {
+        this.elements.hudHpPct.textContent = `${Math.round(hpPct)}%`;
+      }
       if (this.elements.hudHpFill) {
         this.elements.hudHpFill.style.width = `${hpPct.toFixed(1)}%`;
       }
@@ -3804,6 +3823,28 @@
         this.elements.hpHud.classList.toggle('is-mid', hpPct > 30 && hpPct <= 60);
         this.elements.hpHud.classList.toggle('is-invuln', isInvuln);
       }
+
+      // Countdown Timer (MM:SS) with warning & critical visual states.
+      const totalSec = Math.max(0, Math.ceil(state.timeRemaining));
+      const mins = Math.floor(totalSec / 60);
+      const secs = totalSec % 60;
+      const timerText = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+      const isWarning = totalSec <= 20 && totalSec > 10;
+      const isCritical = totalSec <= 10;
+
+      if (this.elements.hudTimerValue) {
+        this.elements.hudTimerValue.textContent = timerText;
+      }
+      if (this.elements.hudTimerBox) {
+        this.elements.hudTimerBox.classList.toggle('is-warning', isWarning);
+        this.elements.hudTimerBox.classList.toggle('is-critical', isCritical);
+      }
+      if (this.elements.hudTimerState) {
+        this.elements.hudTimerState.textContent =
+          totalSec === 0 ? 'TIME UP' : isCritical ? 'CRITICAL' : isWarning ? 'HURRY' : 'ACTIVE';
+      }
+
+      // Score & Best readout.
       if (this.elements.hudScoreValue) {
         this.elements.hudScoreValue.textContent = String(state.score);
         if (state.score > this.lastScoreSeen) {
@@ -3814,6 +3855,35 @@
             this.elements.hudScoreValue?.classList.remove('is-pop');
           }, 180);
         }
+      }
+      if (this.elements.hudBestValue) {
+        this.elements.hudBestValue.textContent = String(state.bestScore);
+      }
+
+      // Reactive Controls Dock: SPACE (Absorb) & E (Release).
+      if (this.elements.hudCtrlAbsorb) {
+        this.elements.hudCtrlAbsorb.classList.toggle('is-active', player.shieldActive);
+      }
+      if (this.elements.hudAbsorbState) {
+        this.elements.hudAbsorbState.textContent = player.shieldActive ? 'Active' : 'Hold';
+      }
+      if (this.elements.hudCtrlRelease) {
+        const hasEnergy = player.storedEnergy > 0;
+        const isFull = player.storedEnergy >= player.maxEnergy;
+        this.elements.hudCtrlRelease.classList.toggle('is-empty', !hasEnergy);
+        this.elements.hudCtrlRelease.classList.toggle('is-ready', hasEnergy && !isFull);
+        this.elements.hudCtrlRelease.classList.toggle('is-overcharged', isFull);
+        this.elements.hudCtrlRelease.classList.toggle('is-denied', player.emptyFlash > 0.12);
+      }
+      if (this.elements.hudReleaseState) {
+        this.elements.hudReleaseState.textContent =
+          player.emptyFlash > 0.12
+            ? 'No EN'
+            : player.storedEnergy >= player.maxEnergy
+            ? 'Max!'
+            : player.storedEnergy > 0
+            ? 'Ready'
+            : 'Empty';
       }
 
       this.syncEnergyHud(force);
@@ -3833,11 +3903,17 @@
           : `Sector ${state.selectedLevel.code} Failed`;
       }
       if (this.elements.outcomeTitle) {
-        this.elements.outcomeTitle.textContent = isVictory ? 'Victory' : 'Core Offline';
+        this.elements.outcomeTitle.textContent = isVictory
+          ? 'Victory'
+          : state.defeatReason === 'timeout'
+          ? 'Time Expired'
+          : 'Core Offline';
       }
       if (this.elements.outcomeSubtitle) {
         this.elements.outcomeSubtitle.textContent = isVictory
           ? 'All hostile signatures neutralized.'
+          : state.defeatReason === 'timeout'
+          ? 'Countdown reached zero before the sector was cleared.'
           : 'Hull integrity depleted. Reinitialize to try again.';
       }
       if (this.elements.outcomeScore) {
@@ -3973,6 +4049,12 @@
       if (this.elements.arenaStatus) {
         this.elements.arenaStatus.textContent = `LVL ${label}`;
       }
+      if (this.elements.hudLevelValue) {
+        this.elements.hudLevelValue.textContent = level.code;
+      }
+      if (this.elements.hudLevelName) {
+        this.elements.hudLevelName.textContent = level.name;
+      }
       if (this.elements.modalSummary) {
         this.elements.modalSummary.innerHTML = `Selected: <strong>${label}</strong>`;
       }
@@ -4024,6 +4106,8 @@
       this.closeModal(false);
       this.engine.state.view = 'arena';
       this.engine.state.combatStatus = 'playing';
+      this.engine.state.defeatReason = null;
+      this.engine.state.timeRemaining = this.engine.state.selectedLevel.timeLimit;
       this.engine.state.outcomeTimer = 0;
       this.engine.state.score = 0;
       this.engine.state.defeatedCount = 0;
@@ -4041,6 +4125,8 @@
 
       this.elements.arenaHeader?.classList.remove('is-hidden');
       this.elements.arenaHeader?.setAttribute('aria-hidden', 'false');
+      this.elements.controlsDock?.classList.remove('is-hidden');
+      this.elements.controlsDock?.setAttribute('aria-hidden', 'false');
 
       // Blur clicked button so Space/Enter won't re-trigger it during play.
       if (document.activeElement instanceof HTMLElement) {
@@ -4052,6 +4138,7 @@
       this.closeModal(false);
       this.engine.state.view = 'menu';
       this.engine.state.combatStatus = 'idle';
+      this.engine.state.defeatReason = null;
       this.engine.state.outcomeTimer = 0;
       ProjectileSystem.clear(this.engine.state);
       VfxSystem.clear(this.engine.state);
@@ -4059,6 +4146,8 @@
 
       this.elements.arenaHeader?.classList.add('is-hidden');
       this.elements.arenaHeader?.setAttribute('aria-hidden', 'true');
+      this.elements.controlsDock?.classList.add('is-hidden');
+      this.elements.controlsDock?.setAttribute('aria-hidden', 'true');
 
       this.elements.menuOverlay?.classList.add('is-open');
       this.elements.menuOverlay?.setAttribute('aria-hidden', 'false');
@@ -4289,6 +4378,19 @@
         applyDamage: (amount) => PlayerSystem.applyDamage(engine.state, amount, engine.state.player.x, engine.state.player.y, null),
         releaseEnergy: () => PlayerSystem.releaseEnergy(engine.state),
         consumeEnergy: (amount) => PlayerSystem.consumeStoredEnergy(engine.state.player, amount),
+      }),
+      combat: Object.freeze({
+        getState: () => ({
+          status: engine.state.combatStatus,
+          defeatReason: engine.state.defeatReason,
+          score: engine.state.score,
+          bestScore: engine.state.bestScore,
+          defeatedCount: engine.state.defeatedCount,
+          timeRemaining: engine.state.timeRemaining,
+        }),
+        setTimeRemaining: (seconds) => {
+          engine.state.timeRemaining = Math.max(0, seconds);
+        },
       }),
       setDebugHitbox(enabled) {
         engine.state.player.debugHitbox = Boolean(enabled);
