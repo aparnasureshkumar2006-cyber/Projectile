@@ -31,19 +31,35 @@
         <span class="header-title">Projectile Absorb</span>
       </div>
 
-      <!-- Energy Storage HUD -->
-      <div class="energy-hud" id="energy-hud" aria-label="Stored Energy HUD">
-        <div class="energy-hud-top">
-          <span class="energy-hud-label">Energy</span>
-          <span class="energy-hud-count" id="hud-energy-value">0 / 100</span>
-          <span class="energy-max-badge" id="hud-max-badge" hidden>MAX</span>
+      <!-- Combat Status HUD: HP, Energy Storage & Score -->
+      <div class="combat-hud" id="combat-hud" aria-label="Combat HUD">
+        <div class="hp-hud" id="hp-hud" aria-label="Player Health">
+          <div class="hud-row-top">
+            <span class="hud-label">Hull HP</span>
+            <span class="hud-value" id="hud-hp-value">100 / 100</span>
+          </div>
+          <div class="hp-bar-track" role="progressbar" aria-label="Player health" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" id="hud-hp-track">
+            <div class="hp-bar-fill" id="hud-hp-fill"></div>
+          </div>
+          <div class="hp-hud-meta">
+            <span class="invuln-tag" id="hud-invuln-tag" hidden>SHIELDED</span>
+            <span class="score-chip">SCORE <strong id="hud-score-value">0</strong></span>
+          </div>
         </div>
-        <div class="energy-bar-track" role="progressbar" aria-label="Stored energy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="hud-energy-track">
-          <div class="energy-bar-fill" id="hud-energy-fill"></div>
-        </div>
-        <div class="energy-hud-meta">
-          <div class="orb-slots" id="hud-orb-slots" aria-label="Stored energy orbs"></div>
-          <span class="absorbed-counter">ABS <strong id="hud-absorbed-count">0</strong></span>
+
+        <div class="energy-hud" id="energy-hud" aria-label="Stored Energy HUD">
+          <div class="energy-hud-top">
+            <span class="energy-hud-label">Energy</span>
+            <span class="energy-hud-count" id="hud-energy-value">0 / 100</span>
+            <span class="energy-max-badge" id="hud-max-badge" hidden>MAX</span>
+          </div>
+          <div class="energy-bar-track" role="progressbar" aria-label="Stored energy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="hud-energy-track">
+            <div class="energy-bar-fill" id="hud-energy-fill"></div>
+          </div>
+          <div class="energy-hud-meta">
+            <div class="orb-slots" id="hud-orb-slots" aria-label="Stored energy orbs"></div>
+            <span class="absorbed-counter">ABS <strong id="hud-absorbed-count">0</strong></span>
+          </div>
         </div>
       </div>
 
@@ -280,6 +296,53 @@
             <span class="btn-bg" aria-hidden="true"></span>
             <span class="btn-sheen" aria-hidden="true"></span>
             <span class="btn-content">Got It</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <!-- Sector Outcome Modal (Victory / Defeat) -->
+    <div class="modal-backdrop" id="outcome-modal" role="dialog" aria-modal="true" aria-labelledby="outcome-title" aria-hidden="true">
+      <div class="modal-card outcome-card" id="outcome-card">
+        <span class="panel-corner tl" aria-hidden="true"></span>
+        <span class="panel-corner tr" aria-hidden="true"></span>
+        <span class="panel-corner bl" aria-hidden="true"></span>
+        <span class="panel-corner br" aria-hidden="true"></span>
+
+        <div class="outcome-header">
+          <p class="modal-kicker" id="outcome-kicker">Sector Complete</p>
+          <h2 class="outcome-title" id="outcome-title">Victory</h2>
+          <p class="outcome-subtitle" id="outcome-subtitle">All hostile signatures neutralized.</p>
+        </div>
+
+        <div class="outcome-stats">
+          <div class="stat-tile">
+            <span class="stat-label">Score</span>
+            <strong class="stat-value accent-gold" id="outcome-score">0</strong>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-label">Best</span>
+            <strong class="stat-value" id="outcome-best">0</strong>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-label">Defeated</span>
+            <strong class="stat-value accent-teal" id="outcome-defeated">0</strong>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-label">Absorbed</span>
+            <strong class="stat-value" id="outcome-absorbed">0</strong>
+          </div>
+        </div>
+
+        <div class="outcome-actions">
+          <button type="button" class="chip-btn chip-btn-lg" id="btn-outcome-menu">Main Menu</button>
+          <button type="button" class="cyber-btn cyber-btn-secondary outcome-btn" id="btn-outcome-retry">
+            <span class="btn-sheen" aria-hidden="true"></span>
+            <span class="btn-content">Retry Sector</span>
+          </button>
+          <button type="button" class="cyber-btn cyber-btn-primary cyber-btn-compact" id="btn-outcome-next" hidden>
+            <span class="btn-bg" aria-hidden="true"></span>
+            <span class="btn-sheen" aria-hidden="true"></span>
+            <span class="btn-content">Next Sector</span>
           </button>
         </div>
       </div>
