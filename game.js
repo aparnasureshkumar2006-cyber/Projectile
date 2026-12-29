@@ -2,8 +2,19 @@
   'use strict';
 
   /**
+   * Explicit top-level game states covering the complete gameplay lifecycle.
+   */
+  const GAME_STATES = Object.freeze({
+    MAIN_MENU: 'main-menu',
+    PLAYING: 'playing',
+    LEVEL_COMPLETE: 'level-complete',
+    GAME_VICTORY: 'game-victory',
+    LEVEL_FAILED: 'level-failed',
+    GAME_OVER: 'game-over',
+  });
+
+  /**
    * Level definitions powering the Level Selection UI and arena accent tint.
-   * No gameplay rules are executed here yet; future level modules can read these entries.
    */
   const LEVELS = Object.freeze([
     Object.freeze({
@@ -827,8 +838,10 @@
     return {
       running: false,
       view: 'menu',
+      gameState: GAME_STATES.MAIN_MENU,
       combatStatus: 'idle',
       defeatReason: null,
+      pausedByModal: false,
       timeRemaining: defaultLevel.timeLimit,
       outcomeTimer: 0,
       score: 0,
@@ -1688,6 +1701,8 @@
       if (player.hp <= 0) {
         player.alive = false;
         state.combatStatus = 'defeat';
+        state.defeatReason = 'hp';
+        state.gameState = GAME_STATES.GAME_OVER;
         state.outcomeTimer = 0.72;
         VfxSystem.entityDestruction(state, player.x, player.y, '56, 189, 248', player.radius, true);
         VfxSystem.addShake(state, 9);
@@ -2620,7 +2635,9 @@
 
         if (state.enemies.length === 0 && state.combatStatus === 'playing') {
           this.finalizeVictoryBonuses(state);
+          const isFinalLevel = state.selectedLevel.id >= LEVELS.length;
           state.combatStatus = 'victory';
+          state.gameState = isFinalLevel ? GAME_STATES.GAME_VICTORY : GAME_STATES.LEVEL_COMPLETE;
           state.outcomeTimer = 0.85;
           AudioEngine.playVictory();
           // Freeze timer clearly on completion.
@@ -5062,6 +5079,11 @@
         return;
       }
 
+      // Pause active combat simulation & countdown while an overlay modal (e.g. Audio Settings) is open.
+      if (state.view === 'arena' && state.pausedByModal) {
+        return;
+      }
+
       ArenaGeometrySystem.update(state, dt);
       PlayerSystem.update(state, input, dt);
       EnemySystem.update(state, dt);
@@ -5075,6 +5097,7 @@
           state.timeRemaining = 0;
           state.combatStatus = 'defeat';
           state.defeatReason = 'timeout';
+          state.gameState = GAME_STATES.LEVEL_FAILED;
           state.outcomeTimer = 0.72;
           input.setEnabled(false);
           VfxSystem.spawnText(state, state.arena.centerX, state.arena.centerY, 'LEVEL FAILED', '#fb7185');
@@ -5094,6 +5117,7 @@
     constructor(engine) {
       this.engine = engine;
       this.activeModal = null;
+      this.returnModal = null;
       this.lastFocusedElement = null;
 
       this.elements = {
@@ -5179,6 +5203,7 @@
         btnInstructions: document.getElementById('btn-open-instructions'),
         btnLaunchSelected: document.getElementById('btn-launch-selected'),
         btnBackMenu: document.getElementById('btn-back-menu'),
+        btnHudRestart: document.getElementById('btn-hud-restart'),
         audioModal: document.getElementById('audio-modal'),
         btnHudMute: document.getElementById('btn-hud-mute'),
         btnHudAudio: document.getElementById('btn-hud-audio'),
@@ -5203,6 +5228,7 @@
       this.renderLevelCards();
       this.buildOrbSlots();
       this.applySelectedLevel(this.engine.state.selectedLevel);
+      this.setGameState(GAME_STATES.MAIN_MENU);
       this.syncAudioUi();
       this.syncCombatHud(true);
       this.bindEvents();
@@ -5479,41 +5505,85 @@
       }
     }
 
+    setGameState(nextState) {
+      this.engine.state.gameState = nextState;
+      if (document.body?.dataset) {
+        document.body.dataset.gameState = nextState;
+      }
+    }
+
     showOutcomeModal(status) {
       const state = this.engine.state;
       const isVictory = status === 'victory';
       const curLevel = state.selectedLevel;
-      const hasNext = isVictory && curLevel.id < LEVELS.length;
+      const isFinalVictory = isVictory && curLevel.id >= LEVELS.length;
+      const isTimeout = !isVictory && state.defeatReason === 'timeout';
+      const hasNext = isVictory && !isFinalVictory;
       const nextLevel = hasNext ? LEVELS.find((l) => l.id === curLevel.id + 1) : null;
       const summary = state.levelSummary;
 
+      const resolvedState = isFinalVictory
+        ? GAME_STATES.GAME_VICTORY
+        : isVictory
+        ? GAME_STATES.LEVEL_COMPLETE
+        : isTimeout
+        ? GAME_STATES.LEVEL_FAILED
+        : GAME_STATES.GAME_OVER;
+      this.setGameState(resolvedState);
+
       if (this.elements.outcomeCard) {
-        this.elements.outcomeCard.classList.toggle('is-defeat', !isVictory);
-      }
-      if (this.elements.outcomeKicker) {
-        this.elements.outcomeKicker.textContent = isVictory
-          ? `Level ${curLevel.code} · ${curLevel.name}`
-          : state.defeatReason === 'timeout'
-          ? `Level ${curLevel.code} · Time Expired`
-          : `Level ${curLevel.code} · ${curLevel.name}`;
-      }
-      if (this.elements.outcomeTitle) {
-        this.elements.outcomeTitle.textContent = isVictory
-          ? 'Level Complete'
-          : 'Level Failed';
-      }
-      if (this.elements.outcomeSubtitle) {
-        if (isVictory) {
-          this.elements.outcomeSubtitle.textContent = nextLevel
-            ? `Timer stopped at ${state.timeRemaining.toFixed(1)}s left. Ready for Level ${nextLevel.id}: ${nextLevel.name}!`
-            : 'All sectors conquered. Peak containment achieved!';
-        } else {
-          this.elements.outcomeSubtitle.textContent =
-            state.defeatReason === 'timeout'
-              ? 'Time ran out before all hostiles were cleared. Absorb and release faster to beat the clock!'
-              : 'Hull integrity depleted. Reinitialize to try again.';
+        this.elements.outcomeCard.classList.remove(
+          'is-defeat',
+          'state-level-complete',
+          'state-game-victory',
+          'state-level-failed',
+          'state-game-over'
+        );
+        this.elements.outcomeCard.classList.add(`state-${resolvedState}`);
+        if (!isVictory) {
+          this.elements.outcomeCard.classList.add('is-defeat');
         }
       }
+
+      if (this.elements.outcomeKicker) {
+        if (resolvedState === GAME_STATES.GAME_VICTORY) {
+          this.elements.outcomeKicker.textContent = 'All 5 Sectors Cleared';
+        } else if (resolvedState === GAME_STATES.LEVEL_COMPLETE) {
+          this.elements.outcomeKicker.textContent = `Level ${curLevel.code} · ${curLevel.name}`;
+        } else if (resolvedState === GAME_STATES.LEVEL_FAILED) {
+          this.elements.outcomeKicker.textContent = `Level ${curLevel.code} · Time Expired`;
+        } else {
+          this.elements.outcomeKicker.textContent = `Level ${curLevel.code} · Core Offline`;
+        }
+      }
+
+      if (this.elements.outcomeTitle) {
+        if (resolvedState === GAME_STATES.GAME_VICTORY) {
+          this.elements.outcomeTitle.textContent = 'Game Victory';
+        } else if (resolvedState === GAME_STATES.LEVEL_COMPLETE) {
+          this.elements.outcomeTitle.textContent = 'Level Complete';
+        } else if (resolvedState === GAME_STATES.LEVEL_FAILED) {
+          this.elements.outcomeTitle.textContent = 'Level Failed';
+        } else {
+          this.elements.outcomeTitle.textContent = 'Game Over';
+        }
+      }
+
+      if (this.elements.outcomeSubtitle) {
+        if (resolvedState === GAME_STATES.GAME_VICTORY) {
+          this.elements.outcomeSubtitle.textContent =
+            'Congratulations! You conquered every arena sector and mastered Projectile Absorb.';
+        } else if (resolvedState === GAME_STATES.LEVEL_COMPLETE) {
+          this.elements.outcomeSubtitle.textContent = `Timer stopped at ${state.timeRemaining.toFixed(1)}s left. Ready for Level ${nextLevel.id}: ${nextLevel.name}!`;
+        } else if (resolvedState === GAME_STATES.LEVEL_FAILED) {
+          this.elements.outcomeSubtitle.textContent =
+            'Time ran out before all hostiles were cleared. Absorb and release faster to beat the clock!';
+        } else {
+          this.elements.outcomeSubtitle.textContent =
+            'Your hull integrity reached zero. Restart to battle back or return to the main menu.';
+        }
+      }
+
       if (this.elements.outcomeScore) {
         this.elements.outcomeScore.textContent = String(state.score);
       }
@@ -5527,7 +5597,7 @@
         this.elements.outcomeAbsorbed.textContent = String(state.player.absorbedCount);
       }
 
-      // Render detailed bonus score breakdown on victory.
+      // Render detailed bonus score breakdown on level complete / game victory.
       if (this.elements.outcomeBreakdown) {
         this.elements.outcomeBreakdown.hidden = !(isVictory && summary);
       }
@@ -5558,14 +5628,22 @@
         }
       }
 
+      // Action buttons tailored clearly for every outcome state.
       if (this.elements.btnOutcomeRetryLabel) {
-        this.elements.btnOutcomeRetryLabel.textContent = `Replay Level ${curLevel.id}`;
+        this.elements.btnOutcomeRetryLabel.textContent =
+          resolvedState === GAME_STATES.LEVEL_COMPLETE
+            ? `Replay Level ${curLevel.id}`
+            : `Restart Level ${curLevel.id}`;
       }
       if (this.elements.btnOutcomeNext) {
-        this.elements.btnOutcomeNext.hidden = !hasNext;
+        this.elements.btnOutcomeNext.hidden = !(hasNext || isFinalVictory);
       }
-      if (this.elements.btnOutcomeNextLabel && nextLevel) {
-        this.elements.btnOutcomeNextLabel.textContent = `Continue to Level ${nextLevel.id}`;
+      if (this.elements.btnOutcomeNextLabel) {
+        if (isFinalVictory) {
+          this.elements.btnOutcomeNextLabel.textContent = 'Play Again';
+        } else if (nextLevel) {
+          this.elements.btnOutcomeNextLabel.textContent = `Continue to Level ${nextLevel.id}`;
+        }
       }
 
       this.openModal(this.elements.outcomeModal);
@@ -5735,15 +5813,30 @@
       }
     }
 
-    openModal(modalElement) {
+    openModal(modalElement, options = {}) {
       if (!modalElement) return;
+      const preserveParent = Boolean(options.preserveParent);
+
       if (this.activeModal && this.activeModal !== modalElement) {
-        this.closeModal(false);
+        if (preserveParent) {
+          this.returnModal = this.activeModal;
+          this.activeModal.classList.remove('is-open');
+          this.activeModal.setAttribute('aria-hidden', 'true');
+        } else {
+          this.returnModal = null;
+          this.closeModal(false);
+        }
       }
 
       this.engine.input.setEnabled(false);
-      AudioEngine.setMusicMode('menu');
-      AudioEngine.playUiClick();
+      // Pause gameplay timer/physics while an auxiliary modal (like Audio Settings) is open.
+      if (this.engine.state.view === 'arena' && this.engine.state.combatStatus === 'playing') {
+        this.engine.state.pausedByModal = true;
+      }
+
+      if (modalElement !== this.elements.outcomeModal && !preserveParent) {
+        AudioEngine.setMusicMode('menu');
+      }
       this.lastFocusedElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       this.activeModal = modalElement;
       modalElement.classList.add('is-open');
@@ -5751,6 +5844,8 @@
 
       const focusTarget =
         modalElement.querySelector('.level-card.is-selected') ||
+        modalElement.querySelector('#btn-outcome-next:not([hidden])') ||
+        modalElement.querySelector('#btn-outcome-retry') ||
         modalElement.querySelector('[data-close-modal]');
       if (focusTarget instanceof HTMLElement) {
         window.requestAnimationFrame(() => focusTarget.focus());
@@ -5762,7 +5857,25 @@
       this.activeModal.classList.remove('is-open');
       this.activeModal.setAttribute('aria-hidden', 'true');
       this.activeModal = null;
-      this.engine.input.setEnabled(this.engine.state.view === 'arena');
+
+      // If closing a sub-modal (like Audio Settings opened over Outcome Modal), restore it cleanly.
+      if (this.returnModal) {
+        const parent = this.returnModal;
+        this.returnModal = null;
+        this.activeModal = parent;
+        parent.classList.add('is-open');
+        parent.setAttribute('aria-hidden', 'false');
+        return;
+      }
+
+      this.engine.state.pausedByModal = false;
+      const canResume =
+        this.engine.state.view === 'arena' && this.engine.state.combatStatus === 'playing';
+      this.engine.input.setEnabled(canResume);
+      if (canResume) {
+        this.engine.state.lastTimestamp = 0;
+        AudioEngine.setMusicMode(this.engine.state.selectedLevel.tutorial ? 'training' : 'combat');
+      }
 
       if (restoreFocus && this.lastFocusedElement) {
         this.lastFocusedElement.focus();
@@ -5771,10 +5884,13 @@
     }
 
     startGame() {
+      this.returnModal = null;
       this.closeModal(false);
       this.engine.state.view = 'arena';
       this.engine.state.combatStatus = 'playing';
+      this.engine.state.pausedByModal = false;
       this.engine.state.defeatReason = null;
+      this.setGameState(GAME_STATES.PLAYING);
       this.engine.state.timeRemaining = this.engine.state.selectedLevel.timeLimit;
       this.engine.state.outcomeTimer = 0;
       this.engine.state.score = 0;
@@ -5811,11 +5927,18 @@
       }
     }
 
+    restartLevel() {
+      this.startGame();
+    }
+
     openMenu() {
+      this.returnModal = null;
       this.closeModal(false);
       this.engine.state.view = 'menu';
       this.engine.state.combatStatus = 'idle';
+      this.engine.state.pausedByModal = false;
       this.engine.state.defeatReason = null;
+      this.setGameState(GAME_STATES.MAIN_MENU);
       this.engine.state.outcomeTimer = 0;
       ProjectileSystem.clear(this.engine.state);
       VfxSystem.clear(this.engine.state);
@@ -5857,8 +5980,22 @@
         this.syncAudioUi();
         return;
       }
+      if ((event.code === 'KeyR' || event.key.toLowerCase() === 'r') && !event.repeat) {
+        if (
+          this.engine.state.view === 'arena' &&
+          this.activeModal !== this.elements.audioModal &&
+          this.activeModal !== this.elements.levelModal &&
+          this.activeModal !== this.elements.instructionsModal
+        ) {
+          event.preventDefault();
+          this.restartLevel();
+        }
+        return;
+      }
       if (event.key !== 'Escape') return;
-      if (this.activeModal) {
+      if (this.activeModal === this.elements.outcomeModal) {
+        this.openMenu();
+      } else if (this.activeModal) {
         this.closeModal();
       } else if (this.engine.state.view === 'arena') {
         this.openMenu();
@@ -5869,12 +6006,19 @@
       this.elements.btnStart?.addEventListener('click', () => this.startGame());
       this.elements.btnLaunchSelected?.addEventListener('click', () => this.startGame());
       this.elements.btnBackMenu?.addEventListener('click', () => this.openMenu());
+      this.elements.btnHudRestart?.addEventListener('click', () => this.restartLevel());
       this.elements.btnOutcomeMenu?.addEventListener('click', () => this.openMenu());
-      this.elements.btnOutcomeRetry?.addEventListener('click', () => this.startGame());
+      this.elements.btnOutcomeRetry?.addEventListener('click', () => this.restartLevel());
       this.elements.btnOutcomeNext?.addEventListener('click', () => {
-        const nextId = Math.min(LEVELS.length, this.engine.state.selectedLevel.id + 1);
-        this.selectLevel(nextId);
-        this.startGame();
+        if (this.engine.state.gameState === GAME_STATES.GAME_VICTORY) {
+          // Play Again restarts from Level 1.
+          this.selectLevel(1);
+          this.startGame();
+        } else {
+          const nextId = Math.min(LEVELS.length, this.engine.state.selectedLevel.id + 1);
+          this.selectLevel(nextId);
+          this.startGame();
+        }
       });
       this.elements.btnLevels?.addEventListener('click', () => {
         AudioEngine.unlock();
@@ -5900,7 +6044,9 @@
         AudioEngine.unlock();
         AudioEngine.playUiClick();
         this.syncAudioUi();
-        this.openModal(this.elements.audioModal);
+        this.openModal(this.elements.audioModal, {
+          preserveParent: this.activeModal === this.elements.outcomeModal,
+        });
       };
       this.elements.btnHudAudio?.addEventListener('click', openAudioModal);
       this.elements.btnMenuAudio?.addEventListener('click', openAudioModal);
@@ -6101,6 +6247,7 @@
       config: CONFIG,
       levels: LEVELS,
       enemyTypes: ENEMY_TYPES,
+      states: GAME_STATES,
       collision: Collision,
       audio: AudioEngine,
       enemies: Object.freeze({
@@ -6130,8 +6277,10 @@
       }),
       combat: Object.freeze({
         getState: () => ({
+          gameState: engine.state.gameState,
           status: engine.state.combatStatus,
           defeatReason: engine.state.defeatReason,
+          pausedByModal: engine.state.pausedByModal,
           score: engine.state.score,
           bestScore: engine.state.bestScore,
           defeatedCount: engine.state.defeatedCount,

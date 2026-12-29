@@ -96,6 +96,12 @@
               <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />
             </svg>
           </button>
+          <button type="button" class="chip-btn hud-icon-btn" id="btn-hud-restart" aria-label="Restart level" title="Restart Level (R)">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+          </button>
           <button type="button" class="chip-btn hud-menu-btn" id="btn-back-menu" aria-label="Return to main menu">
             Menu
           </button>
@@ -404,6 +410,28 @@
         <span class="panel-corner br" aria-hidden="true"></span>
 
         <div class="outcome-header">
+          <div class="outcome-emblem" id="outcome-emblem" aria-hidden="true">
+            <svg class="emblem-icon emblem-complete" viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+              <path d="M22 4 12 14.01l-3-3" />
+            </svg>
+            <svg class="emblem-icon emblem-victory" viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" />
+              <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" />
+              <path d="M4 22h16" />
+              <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" />
+              <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" />
+              <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />
+            </svg>
+            <svg class="emblem-icon emblem-failed" viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7v5l3 2" />
+            </svg>
+            <svg class="emblem-icon emblem-gameover" viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2" />
+              <path d="M15 9l-6 6M9 9l6 6" />
+            </svg>
+          </div>
           <p class="modal-kicker" id="outcome-kicker">Sector Complete</p>
           <h2 class="outcome-title" id="outcome-title">Victory</h2>
           <p class="outcome-subtitle" id="outcome-subtitle">All hostile signatures neutralized.</p>
