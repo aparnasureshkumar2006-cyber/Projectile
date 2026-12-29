@@ -59,7 +59,7 @@
   ]);
 
   /**
-   * Central configuration for the arena visuals, responsive layout, and loop timing.
+   * Central configuration for the arena visuals, responsive layout, player physics, and loop timing.
    */
   const CONFIG = Object.freeze({
     timing: Object.freeze({
@@ -78,6 +78,24 @@
     grid: Object.freeze({
       minorStep: 36,
       majorEvery: 4,
+    }),
+    player: Object.freeze({
+      radius: 24,
+      minRadius: 18,
+      maxRadius: 26,
+      wallInset: 8,
+      spawnBottomGap: 26,
+      maxSpeed: 390,
+      acceleration: 2400,
+      turnAccelerationBoost: 1.55,
+      deceleration: 1950,
+      maxTiltRad: 0.22,
+      tiltSmoothing: 12,
+      idleBobSpeed: 3.1,
+      idleBobAmplitude: 3.4,
+      visorScanSpeed: 2.1,
+      coreRotateSpeed: 1.15,
+      contactGlowDecay: 4.5,
     }),
     palette: Object.freeze({
       voidOuter: '#050810',
@@ -103,6 +121,8 @@
     }),
   });
 
+  const SQRT2_INV = Math.SQRT1_2;
+
   /**
    * Generates purely decorative floating energy particles for the neon backdrop.
    */
@@ -124,6 +144,35 @@
   }
 
   /**
+   * Creates the initial player entity state.
+   */
+  function createInitialPlayerState() {
+    return {
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      radius: CONFIG.player.radius,
+      tilt: 0,
+      leanY: 0,
+      thrust: 0,
+      animTime: 0,
+      bobOffset: 0,
+      hasMoved: false,
+      contact: {
+        active: false,
+        alpha: 0,
+        pointX: 0,
+        pointY: 0,
+        normalX: 0,
+        normalY: 0,
+        walls: [],
+      },
+      debugHitbox: false,
+    };
+  }
+
+  /**
    * Creates the initial runtime state container.
    */
   function createInitialState() {
@@ -141,6 +190,7 @@
       scanProgress: 0,
       reducedMotion: false,
       particles: createAmbientParticles(CONFIG.ambient.particleCount),
+      player: createInitialPlayerState(),
       viewport: {
         width: 0,
         height: 0,
@@ -158,6 +208,677 @@
       },
     };
   }
+
+  /**
+   * Geometry helpers shared by arena rendering and collision calculations.
+   */
+  const Geometry = {
+    traceChamferedRect(ctx, x, y, w, h, c) {
+      ctx.beginPath();
+      ctx.moveTo(x + c, y);
+      ctx.lineTo(x + w - c, y);
+      ctx.lineTo(x + w, y + c);
+      ctx.lineTo(x + w, y + h - c);
+      ctx.lineTo(x + w - c, y + h);
+      ctx.lineTo(x + c, y + h);
+      ctx.lineTo(x, y + h - c);
+      ctx.lineTo(x, y + c);
+      ctx.closePath();
+    },
+
+    getPlayableBounds(arena) {
+      const inset = CONFIG.player.wallInset;
+      const left = arena.x + inset;
+      const top = arena.y + inset;
+      const right = arena.x + arena.width - inset;
+      const bottom = arena.y + arena.height - inset;
+      const chamfer = Math.max(8, arena.chamfer - inset * 0.6);
+
+      return { left, top, right, bottom, chamfer };
+    },
+  };
+
+  /**
+   * Collision module: accurate circle-vs-chamfered-arena resolution and hitbox queries.
+   * Built cleanly so future projectile absorption checks can reuse these primitives.
+   */
+  const Collision = {
+    /**
+     * Returns the player's authoritative circular hitbox in canvas coordinates.
+     */
+    getPlayerHitbox(player) {
+      return {
+        x: player.x,
+        y: player.y,
+        radius: player.radius,
+      };
+    },
+
+    /**
+     * Accurate circle-to-circle intersection test (ready for projectile absorption).
+     */
+    circleIntersectsCircle(ax, ay, ar, bx, by, br) {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const combined = ar + br;
+      return dx * dx + dy * dy <= combined * combined;
+    },
+
+    /**
+     * Resolves a circle entity against the exact chamfered octagon arena boundary
+     * (4 straight walls + 4 angled 45-degree corner planes). Zeroes outward velocity
+     * components while preserving tangential sliding motion.
+     */
+    resolveCircleArena(entity, arena) {
+      const bounds = Geometry.getPlayableBounds(arena);
+      const { left, top, right, bottom, chamfer } = bounds;
+      const r = entity.radius;
+
+      let collided = false;
+      const walls = [];
+      let contactX = entity.x;
+      let contactY = entity.y;
+      let contactNx = 0;
+      let contactNy = 0;
+      let maxPenetration = 0;
+
+      const recordContact = (wallName, px, py, nx, ny, penetration) => {
+        collided = true;
+        walls.push(wallName);
+        if (penetration >= maxPenetration) {
+          maxPenetration = penetration;
+          contactX = px;
+          contactY = py;
+          contactNx = nx;
+          contactNy = ny;
+        }
+      };
+
+      // Straight wall checks.
+      if (entity.x - r < left) {
+        const pen = left - (entity.x - r);
+        entity.x = left + r;
+        if (entity.vx < 0) entity.vx = 0;
+        recordContact('left', left, entity.y, 1, 0, pen);
+      } else if (entity.x + r > right) {
+        const pen = entity.x + r - right;
+        entity.x = right - r;
+        if (entity.vx > 0) entity.vx = 0;
+        recordContact('right', right, entity.y, -1, 0, pen);
+      }
+
+      if (entity.y - r < top) {
+        const pen = top - (entity.y - r);
+        entity.y = top + r;
+        if (entity.vy < 0) entity.vy = 0;
+        recordContact('top', entity.x, top, 0, 1, pen);
+      } else if (entity.y + r > bottom) {
+        const pen = entity.y + r - bottom;
+        entity.y = bottom - r;
+        if (entity.vy > 0) entity.vy = 0;
+        recordContact('bottom', entity.x, bottom, 0, -1, pen);
+      }
+
+      // 45-degree chamfer corner plane checks (exact signed distance along inward normal).
+      const corners = [
+        { name: 'top-left', ox: left, oy: top, nx: SQRT2_INV, ny: SQRT2_INV },
+        { name: 'top-right', ox: right, oy: top, nx: -SQRT2_INV, ny: SQRT2_INV },
+        { name: 'bottom-right', ox: right, oy: bottom, nx: -SQRT2_INV, ny: -SQRT2_INV },
+        { name: 'bottom-left', ox: left, oy: bottom, nx: SQRT2_INV, ny: -SQRT2_INV },
+      ];
+
+      const planeOffset = chamfer * SQRT2_INV;
+
+      for (let i = 0; i < corners.length; i += 1) {
+        const c = corners[i];
+        const signedDist = (entity.x - c.ox) * c.nx + (entity.y - c.oy) * c.ny - planeOffset;
+
+        if (signedDist < r) {
+          const pen = r - signedDist;
+          entity.x += c.nx * pen;
+          entity.y += c.ny * pen;
+
+          // Project out only the velocity heading into the angled wall so sliding stays smooth.
+          const vn = entity.vx * c.nx + entity.vy * c.ny;
+          if (vn < 0) {
+            entity.vx -= vn * c.nx;
+            entity.vy -= vn * c.ny;
+          }
+
+          const px = entity.x - c.nx * r;
+          const py = entity.y - c.ny * r;
+          recordContact(c.name, px, py, c.nx, c.ny, pen);
+        }
+      }
+
+      return {
+        collided,
+        walls,
+        pointX: contactX,
+        pointY: contactY,
+        normalX: contactNx,
+        normalY: contactNy,
+        penetration: maxPenetration,
+      };
+    },
+  };
+
+  /**
+   * InputController module: tracks smooth WASD and Arrow-key state with normalized diagonals.
+   */
+  class InputController {
+    constructor(state) {
+      this.state = state;
+      this.keys = {
+        up: false,
+        down: false,
+        left: false,
+        right: false,
+      };
+      this.enabled = true;
+
+      this.handleKeyDown = this.handleKeyDown.bind(this);
+      this.handleKeyUp = this.handleKeyUp.bind(this);
+      this.reset = this.reset.bind(this);
+    }
+
+    init() {
+      window.addEventListener('keydown', this.handleKeyDown, { passive: false });
+      window.addEventListener('keyup', this.handleKeyUp);
+      window.addEventListener('blur', this.reset);
+    }
+
+    mapEventToAction(event) {
+      switch (event.code) {
+        case 'KeyW':
+        case 'ArrowUp':
+          return 'up';
+        case 'KeyS':
+        case 'ArrowDown':
+          return 'down';
+        case 'KeyA':
+        case 'ArrowLeft':
+          return 'left';
+        case 'KeyD':
+        case 'ArrowRight':
+          return 'right';
+        default:
+          break;
+      }
+
+      const key = event.key.toLowerCase();
+      if (key === 'w') return 'up';
+      if (key === 's') return 'down';
+      if (key === 'a') return 'left';
+      if (key === 'd') return 'right';
+      return null;
+    }
+
+    handleKeyDown(event) {
+      const action = this.mapEventToAction(event);
+      if (!action) return;
+
+      if (this.state.view === 'arena' && event.code.startsWith('Arrow')) {
+        event.preventDefault();
+      }
+
+      if (!this.enabled) return;
+      this.keys[action] = true;
+    }
+
+    handleKeyUp(event) {
+      const action = this.mapEventToAction(event);
+      if (!action) return;
+      this.keys[action] = false;
+    }
+
+    setEnabled(isEnabled) {
+      this.enabled = isEnabled;
+      if (!isEnabled) {
+        this.reset();
+      }
+    }
+
+    reset() {
+      this.keys.up = false;
+      this.keys.down = false;
+      this.keys.left = false;
+      this.keys.right = false;
+    }
+
+    /**
+     * Returns a normalized 2D movement vector { x, y, active }.
+     */
+    getMoveVector() {
+      if (!this.enabled || this.state.view !== 'arena') {
+        return { x: 0, y: 0, active: false };
+      }
+
+      let x = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
+      let y = (this.keys.down ? 1 : 0) - (this.keys.up ? 1 : 0);
+
+      if (x === 0 && y === 0) {
+        return { x: 0, y: 0, active: false };
+      }
+
+      if (x !== 0 && y !== 0) {
+        x *= SQRT2_INV;
+        y *= SQRT2_INV;
+      }
+
+      return { x, y, active: true };
+    }
+
+    destroy() {
+      window.removeEventListener('keydown', this.handleKeyDown);
+      window.removeEventListener('keyup', this.handleKeyUp);
+      window.removeEventListener('blur', this.reset);
+    }
+  }
+
+  /**
+   * PlayerSystem module: handles spawning, responsive repositioning, smooth velocity physics,
+   * idle animation state, and accurate arena collision clamping.
+   */
+  const PlayerSystem = {
+    computeRadius(arena) {
+      const scaled = Math.round(arena.minDimension * 0.044);
+      return Math.min(CONFIG.player.maxRadius, Math.max(CONFIG.player.minRadius, scaled));
+    },
+
+    spawnAtBottomCenter(state) {
+      const { arena, player } = state;
+      player.radius = this.computeRadius(arena);
+      const bounds = Geometry.getPlayableBounds(arena);
+
+      player.x = arena.centerX;
+      player.y = bounds.bottom - player.radius - CONFIG.player.spawnBottomGap;
+      player.vx = 0;
+      player.vy = 0;
+      player.tilt = 0;
+      player.leanY = 0;
+      player.thrust = 0;
+      player.bobOffset = 0;
+      player.hasMoved = false;
+      player.contact.active = false;
+      player.contact.alpha = 0;
+      player.contact.walls = [];
+
+      Collision.resolveCircleArena(player, arena);
+    },
+
+    syncToResize(state, prevArena) {
+      const { arena, player } = state;
+      player.radius = this.computeRadius(arena);
+
+      if (!prevArena || prevArena.width <= 0 || prevArena.height <= 0 || !player.hasMoved) {
+        this.spawnAtBottomCenter(state);
+        return;
+      }
+
+      const relX = (player.x - prevArena.x) / prevArena.width;
+      const relY = (player.y - prevArena.y) / prevArena.height;
+      player.x = arena.x + Math.min(Math.max(relX, 0), 1) * arena.width;
+      player.y = arena.y + Math.min(Math.max(relY, 0), 1) * arena.height;
+
+      Collision.resolveCircleArena(player, arena);
+    },
+
+    update(state, input, dt) {
+      const { player, arena } = state;
+      if (state.view !== 'arena') {
+        return;
+      }
+
+      // Advance idle animation clock even when stationary.
+      if (!state.reducedMotion) {
+        player.animTime += dt;
+        player.bobOffset =
+          Math.sin(player.animTime * CONFIG.player.idleBobSpeed) * CONFIG.player.idleBobAmplitude;
+      } else {
+        player.bobOffset = 0;
+      }
+
+      const move = input.getMoveVector();
+      const {
+        maxSpeed,
+        acceleration,
+        turnAccelerationBoost,
+        deceleration,
+        maxTiltRad,
+        tiltSmoothing,
+        contactGlowDecay,
+      } = CONFIG.player;
+
+      if (move.active) {
+        player.hasMoved = true;
+
+        // Extra responsive force when reversing or sharply redirecting velocity.
+        const dotX = move.x * player.vx;
+        const dotY = move.y * player.vy;
+        const accelX = dotX < 0 ? acceleration * turnAccelerationBoost : acceleration;
+        const accelY = dotY < 0 ? acceleration * turnAccelerationBoost : acceleration;
+
+        player.vx += move.x * accelX * dt;
+        player.vy += move.y * accelY * dt;
+
+        // Clamp combined speed magnitude so diagonal speed never exceeds maxSpeed.
+        const speed = Math.hypot(player.vx, player.vy);
+        if (speed > maxSpeed) {
+          const scale = maxSpeed / speed;
+          player.vx *= scale;
+          player.vy *= scale;
+        }
+      } else {
+        // Smooth linear-to-zero deceleration with zero drift jitter.
+        const speed = Math.hypot(player.vx, player.vy);
+        if (speed > 0) {
+          const nextSpeed = Math.max(0, speed - deceleration * dt);
+          const scale = nextSpeed / speed;
+          player.vx *= scale;
+          player.vy *= scale;
+        }
+      }
+
+      // Integrate position and resolve accurate chamfered arena boundary collisions.
+      player.x += player.vx * dt;
+      player.y += player.vy * dt;
+
+      const collision = Collision.resolveCircleArena(player, arena);
+      if (collision.collided) {
+        player.contact.active = true;
+        player.contact.alpha = 1;
+        player.contact.pointX = collision.pointX;
+        player.contact.pointY = collision.pointY;
+        player.contact.normalX = collision.normalX;
+        player.contact.normalY = collision.normalY;
+        player.contact.walls = collision.walls;
+      } else {
+        player.contact.active = false;
+        player.contact.alpha = Math.max(0, player.contact.alpha - contactGlowDecay * dt);
+      }
+
+      // Smooth banking tilt, vertical lean, and thruster intensity derived from velocity.
+      const vxRatio = player.vx / maxSpeed;
+      const vyRatio = player.vy / maxSpeed;
+      const targetTilt = vxRatio * maxTiltRad;
+      const targetLeanY = vyRatio * 0.08;
+      const targetThrust = Math.min(1, Math.hypot(player.vx, player.vy) / maxSpeed);
+
+      const blend = 1 - Math.exp(-tiltSmoothing * dt);
+      player.tilt += (targetTilt - player.tilt) * blend;
+      player.leanY += (targetLeanY - player.leanY) * blend;
+      player.thrust += (targetThrust - player.thrust) * blend;
+    },
+  };
+
+  /**
+   * PlayerRenderer module: draws the detailed futuristic robotic player unit,
+   * idle animations, reactive thrusters, wall contact flash, and optional debug hitbox.
+   */
+  const PlayerRenderer = {
+    drawWallContact(ctx, player, accentRgb) {
+      if (player.contact.alpha <= 0.02) return;
+
+      const { pointX, pointY, normalX, normalY, alpha } = player.contact;
+      const angle = Math.atan2(normalY, normalX);
+
+      ctx.save();
+      ctx.translate(pointX, pointY);
+      ctx.rotate(angle);
+
+      const grad = ctx.createRadialGradient(0, 0, 1, 0, 0, player.radius * 1.45);
+      grad.addColorStop(0, `rgba(${accentRgb}, ${(alpha * 0.65).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${accentRgb}, 0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, player.radius * 1.45, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(224, 242, 254, ${(alpha * 0.9).toFixed(3)})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(0, -player.radius * 0.68);
+      ctx.lineTo(0, player.radius * 0.68);
+      ctx.stroke();
+
+      ctx.restore();
+    },
+
+    render(ctx, state) {
+      if (state.view !== 'arena') return;
+
+      const { player, selectedLevel } = state;
+      const accentRgb = selectedLevel.accentRgb;
+      const accent = selectedLevel.accent;
+      const r = player.radius;
+      const s = r / 24; // Normalized visual scale anchored to collision radius.
+      const t = player.animTime;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 3.8);
+      const hoverY = player.bobOffset * (1 - player.thrust * 0.55);
+
+      this.drawWallContact(ctx, player, accentRgb);
+
+      // Grounded energy shadow & subtle hover base ring beneath the robot.
+      ctx.save();
+      ctx.translate(player.x, player.y + r * 0.88);
+      const shadowScale = 1 - Math.max(0, -hoverY) * 0.025 + player.thrust * 0.06;
+      ctx.scale(shadowScale, 0.36);
+
+      const shadowGrad = ctx.createRadialGradient(0, 0, r * 0.1, 0, 0, r * 1.15);
+      shadowGrad.addColorStop(0, `rgba(${accentRgb}, ${(0.28 + pulse * 0.1).toFixed(3)})`);
+      shadowGrad.addColorStop(0.55, 'rgba(2, 6, 16, 0.45)');
+      shadowGrad.addColorStop(1, 'rgba(2, 6, 16, 0)');
+      ctx.fillStyle = shadowGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Main robot body transform (accurate center + idle hover + banking tilt).
+      ctx.save();
+      ctx.translate(player.x, player.y + hoverY);
+      ctx.rotate(player.tilt);
+      ctx.scale(s, s * (1 - Math.abs(player.leanY) * 0.35));
+
+      // Ambient containment halo ring rotating subtly around the unit.
+      ctx.save();
+      ctx.rotate(t * CONFIG.player.coreRotateSpeed);
+      ctx.strokeStyle = `rgba(${accentRgb}, ${(0.28 + pulse * 0.16).toFixed(3)})`;
+      ctx.lineWidth = 1.4;
+      for (let i = 0; i < 3; i += 1) {
+        const start = i * ((Math.PI * 2) / 3) + 0.25;
+        ctx.beginPath();
+        ctx.arc(0, 0, 27.5, start, start + 1.15);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Reactive twin thruster plumes (idle shimmer + boost elongation while moving).
+      const flicker = 0.85 + 0.2 * Math.sin(t * 28);
+      const plumeLength = (11 + player.thrust * 15) * flicker;
+      const drawPlume = (px, py) => {
+        const plumeGrad = ctx.createLinearGradient(px, py, px, py + plumeLength);
+        plumeGrad.addColorStop(0, 'rgba(224, 242, 254, 0.95)');
+        plumeGrad.addColorStop(0.35, `rgba(${accentRgb}, 0.85)`);
+        plumeGrad.addColorStop(1, `rgba(${accentRgb}, 0)`);
+
+        ctx.fillStyle = plumeGrad;
+        ctx.beginPath();
+        ctx.moveTo(px - 3.6, py);
+        ctx.lineTo(px + 3.6, py);
+        ctx.lineTo(px, py + plumeLength);
+        ctx.closePath();
+        ctx.fill();
+      };
+      drawPlume(-14.5, 13.5);
+      drawPlume(14.5, 13.5);
+
+      // Articulated side hover pods / wing stabilizers with subtle idle micro-oscillation.
+      const podLift = Math.sin(t * CONFIG.player.idleBobSpeed + 0.7) * 1.4;
+      const drawSidePod = (dir) => {
+        ctx.save();
+        ctx.translate(dir * 16.5, podLift);
+
+        ctx.beginPath();
+        ctx.moveTo(0, -10);
+        ctx.lineTo(dir * 7, -4);
+        ctx.lineTo(dir * 6.5, 10);
+        ctx.lineTo(dir * 1.5, 14);
+        ctx.lineTo(-dir * 3, 10);
+        ctx.lineTo(-dir * 2.5, -6);
+        ctx.closePath();
+
+        const podGrad = ctx.createLinearGradient(0, -10, 0, 14);
+        podGrad.addColorStop(0, '#243552');
+        podGrad.addColorStop(1, '#0d1629');
+        ctx.fillStyle = podGrad;
+        ctx.fill();
+
+        ctx.strokeStyle = `rgba(${accentRgb}, 0.58)`;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        // Small glowing fin strip.
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(dir * 3.8, -2);
+        ctx.lineTo(dir * 3.8, 8);
+        ctx.stroke();
+
+        ctx.restore();
+      };
+      drawSidePod(-1);
+      drawSidePod(1);
+
+      // Main armored mech chassis (chamfered octagonal hull).
+      ctx.beginPath();
+      ctx.moveTo(-7, -18);
+      ctx.lineTo(7, -18);
+      ctx.lineTo(15, -9);
+      ctx.lineTo(15, 7);
+      ctx.lineTo(9, 16);
+      ctx.lineTo(-9, 16);
+      ctx.lineTo(-15, 7);
+      ctx.lineTo(-15, -9);
+      ctx.closePath();
+
+      const bodyGrad = ctx.createLinearGradient(0, -18, 0, 16);
+      bodyGrad.addColorStop(0, '#2a3e63');
+      bodyGrad.addColorStop(0.45, '#16233b');
+      bodyGrad.addColorStop(1, '#0b1221');
+      ctx.fillStyle = bodyGrad;
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(${accentRgb}, 0.72)`;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Inner shoulder armor bevel lines.
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(-11, -8);
+      ctx.lineTo(-6, -14.5);
+      ctx.lineTo(6, -14.5);
+      ctx.lineTo(11, -8);
+      ctx.stroke();
+
+      // Lower chassis core vent / belt plate.
+      ctx.fillStyle = '#091120';
+      ctx.beginPath();
+      ctx.moveTo(-8, 9);
+      ctx.lineTo(8, 9);
+      ctx.lineTo(6, 13.5);
+      ctx.lineTo(-6, 13.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = `rgba(${accentRgb}, 0.38)`;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+
+      // Robotic head & sweeping visor optic.
+      ctx.beginPath();
+      ctx.roundRect(-10, -14, 20, 10, 4);
+      ctx.fillStyle = '#050b16';
+      ctx.fill();
+      ctx.strokeStyle = `rgba(${accentRgb}, 0.55)`;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      // Clip scanner glow inside the visor.
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(-9, -13, 18, 8, 3);
+      ctx.clip();
+
+      const scanX = Math.sin(t * CONFIG.player.visorScanSpeed) * 6.5;
+      const visorGlow = ctx.createRadialGradient(scanX, -9, 1, scanX, -9, 9);
+      visorGlow.addColorStop(0, 'rgba(240, 249, 255, 0.98)');
+      visorGlow.addColorStop(0.45, accent);
+      visorGlow.addColorStop(1, `rgba(${accentRgb}, 0)`);
+      ctx.fillStyle = visorGlow;
+      ctx.fillRect(-10, -14, 20, 10);
+      ctx.restore();
+
+      // Central absorption core reactor (chest emblem).
+      ctx.save();
+      ctx.translate(0, 2.5);
+
+      const coreGlow = ctx.createRadialGradient(0, 0, 1, 0, 0, 9.5);
+      coreGlow.addColorStop(0, 'rgba(240, 249, 255, 0.95)');
+      coreGlow.addColorStop(0.42, `rgba(${accentRgb}, ${(0.72 + pulse * 0.25).toFixed(3)})`);
+      coreGlow.addColorStop(1, `rgba(${accentRgb}, 0)`);
+      ctx.fillStyle = coreGlow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(224, 242, 254, ${(0.65 + pulse * 0.3).toFixed(3)})`;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.4 + pulse * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Tiny twin antenna sensors on the helmet crown.
+      ctx.strokeStyle = `rgba(${accentRgb}, 0.85)`;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(-6, -17);
+      ctx.lineTo(-8, -22.5);
+      ctx.moveTo(6, -17);
+      ctx.lineTo(8, -22.5);
+      ctx.stroke();
+
+      ctx.fillStyle = `rgba(224, 242, 254, ${(0.6 + pulse * 0.4).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(-8, -22.8, 1.5, 0, Math.PI * 2);
+      ctx.arc(8, -22.8, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+
+      // Optional collision hitbox visualization (toggle via window.ProjectileAbsorb.setDebugHitbox).
+      if (player.debugHitbox) {
+        const box = Collision.getPlayerHitbox(player);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.9)';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(box.x, box.y, box.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    },
+  };
 
   /**
    * Viewport module: manages responsive sizing, DPR scaling, and arena bounds.
@@ -200,6 +921,7 @@
     },
 
     resize(canvas, ctx, container, state) {
+      const prevArena = state.arena.width > 0 ? { ...state.arena } : null;
       const rect = container.getBoundingClientRect();
       const width = Math.max(1, Math.floor(rect.width));
       const height = Math.max(1, Math.floor(rect.height));
@@ -218,30 +940,14 @@
       state.viewport.height = height;
       state.viewport.dpr = dpr;
       state.arena = this.computeArenaBounds(width, height);
+
+      PlayerSystem.syncToResize(state, prevArena);
     },
   };
 
   /**
-   * Geometry helpers shared by arena rendering layers.
-   */
-  const Geometry = {
-    traceChamferedRect(ctx, x, y, w, h, c) {
-      ctx.beginPath();
-      ctx.moveTo(x + c, y);
-      ctx.lineTo(x + w - c, y);
-      ctx.lineTo(x + w, y + c);
-      ctx.lineTo(x + w, y + h - c);
-      ctx.lineTo(x + w - c, y + h);
-      ctx.lineTo(x + c, y + h);
-      ctx.lineTo(x, y + h - c);
-      ctx.lineTo(x, y + c);
-      ctx.closePath();
-    },
-  };
-
-  /**
-   * ArenaRenderer module: draws the dark futuristic arena with a cached static layer
-   * and live ambient neon effects (waves, particles, scan beam, rotating rings).
+   * ArenaRenderer module: draws the dark futuristic arena with a cached static layer,
+   * live ambient neon effects, and the robotic player character.
    */
   class ArenaRenderer {
     constructor() {
@@ -410,16 +1116,16 @@
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      const inset = 6;
+      const bounds = Geometry.getPlayableBounds(state.arena);
       Geometry.traceChamferedRect(
         ctx,
-        x + inset,
-        y + inset,
-        width - inset * 2,
-        height - inset * 2,
-        Math.max(8, chamfer - 4)
+        bounds.left,
+        bounds.top,
+        bounds.right - bounds.left,
+        bounds.bottom - bounds.top,
+        bounds.chamfer
       );
-      ctx.strokeStyle = `rgba(${accentRgb}, 0.12)`;
+      ctx.strokeStyle = `rgba(${accentRgb}, 0.14)`;
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.restore();
@@ -650,7 +1356,7 @@
 
     drawArenaReadout(ctx, state) {
       if (state.view !== 'arena') return;
-      const { x, y, width, height } = state.arena;
+      const { x, y, width, height, centerX } = state.arena;
       if (width < 320 || height < 240) return;
 
       ctx.save();
@@ -662,8 +1368,15 @@
       ctx.textAlign = 'left';
       ctx.fillText(dimsLabel, x + 18, y + height - 12);
 
-      const loopLabel = `SYNC ${state.elapsed.toFixed(1).padStart(5, '0')}s`;
+      if (!state.player.hasMoved && width >= 440) {
+        ctx.textAlign = 'center';
+        ctx.fillStyle = `rgba(${state.selectedLevel.accentRgb}, 0.65)`;
+        ctx.fillText('WASD / ARROWS TO MOVE', centerX, y + height - 12);
+      }
+
+      const loopLabel = `POS ${Math.round(state.player.x - x)},${Math.round(state.player.y - y)}`;
       ctx.textAlign = 'right';
+      ctx.fillStyle = CONFIG.palette.textMuted;
       ctx.fillText(loopLabel, x + width - 18, y + height - 12);
       ctx.restore();
     }
@@ -684,6 +1397,7 @@
 
       this.drawContainmentRings(ctx, state);
       this.drawCenterReticle(ctx, state);
+      PlayerRenderer.render(ctx, state);
       this.drawArenaReadout(ctx, state);
     }
 
@@ -693,33 +1407,33 @@
   }
 
   /**
-   * Simulation module: advances only ambient arena motion and decorative particles.
+   * Simulation module: advances ambient arena motion and updates the player unit.
    */
   const Simulation = {
-    update(state, dt) {
+    update(state, input, dt) {
       state.delta = dt;
       state.elapsed += dt;
 
-      if (state.reducedMotion) {
-        return;
-      }
+      if (!state.reducedMotion) {
+        state.ambientTime += dt;
+        state.ambientPhase = (state.ambientPhase + dt * CONFIG.ambient.pulseSpeed) % (Math.PI * 2);
+        state.scanProgress = (state.scanProgress + dt * CONFIG.ambient.scanSpeed) % 1;
 
-      state.ambientTime += dt;
-      state.ambientPhase = (state.ambientPhase + dt * CONFIG.ambient.pulseSpeed) % (Math.PI * 2);
-      state.scanProgress = (state.scanProgress + dt * CONFIG.ambient.scanSpeed) % 1;
+        for (let i = 0; i < state.particles.length; i += 1) {
+          const p = state.particles[i];
+          p.nx += p.vx * dt;
+          p.ny += p.vy * dt;
 
-      for (let i = 0; i < state.particles.length; i += 1) {
-        const p = state.particles[i];
-        p.nx += p.vx * dt;
-        p.ny += p.vy * dt;
-
-        if (p.ny < -0.02) {
-          p.ny = 1.02;
-          p.nx = Math.random();
+          if (p.ny < -0.02) {
+            p.ny = 1.02;
+            p.nx = Math.random();
+          }
+          if (p.nx < -0.02) p.nx = 1.02;
+          if (p.nx > 1.02) p.nx = -0.02;
         }
-        if (p.nx < -0.02) p.nx = 1.02;
-        if (p.nx > 1.02) p.nx = -0.02;
       }
+
+      PlayerSystem.update(state, input, dt);
     },
   };
 
@@ -841,6 +1555,7 @@
         this.closeModal(false);
       }
 
+      this.engine.input.setEnabled(false);
       this.lastFocusedElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       this.activeModal = modalElement;
       modalElement.classList.add('is-open');
@@ -859,6 +1574,7 @@
       this.activeModal.classList.remove('is-open');
       this.activeModal.setAttribute('aria-hidden', 'true');
       this.activeModal = null;
+      this.engine.input.setEnabled(this.engine.state.view === 'arena');
 
       if (restoreFocus && this.lastFocusedElement) {
         this.lastFocusedElement.focus();
@@ -869,6 +1585,8 @@
     startGame() {
       this.closeModal(false);
       this.engine.state.view = 'arena';
+      PlayerSystem.spawnAtBottomCenter(this.engine.state);
+      this.engine.input.setEnabled(true);
 
       this.elements.menuOverlay?.classList.remove('is-open');
       this.elements.menuOverlay?.setAttribute('aria-hidden', 'true');
@@ -876,12 +1594,16 @@
       this.elements.arenaHeader?.classList.remove('is-hidden');
       this.elements.arenaHeader?.setAttribute('aria-hidden', 'false');
 
-      window.requestAnimationFrame(() => this.elements.btnBackMenu?.focus());
+      // Blur clicked button so Space/Enter won't re-trigger it during play.
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
     }
 
     openMenu() {
       this.closeModal(false);
       this.engine.state.view = 'menu';
+      this.engine.input.setEnabled(false);
 
       this.elements.arenaHeader?.classList.add('is-hidden');
       this.elements.arenaHeader?.setAttribute('aria-hidden', 'true');
@@ -943,7 +1665,7 @@
   }
 
   /**
-   * GameEngine module: coordinates canvas lifecycle, resizing, and requestAnimationFrame loop.
+   * GameEngine module: coordinates canvas lifecycle, input, resizing, and requestAnimationFrame loop.
    */
   class GameEngine {
     constructor(canvas, container) {
@@ -951,6 +1673,7 @@
       this.ctx = canvas.getContext('2d', { alpha: false });
       this.container = container;
       this.state = createInitialState();
+      this.input = new InputController(this.state);
       this.renderer = new ArenaRenderer();
       this.ui = new UIController(this);
       this.resizeObserver = null;
@@ -964,6 +1687,8 @@
 
     init() {
       this.state.reducedMotion = this.motionQuery.matches;
+      this.input.init();
+      this.input.setEnabled(false);
       this.ui.init();
       this.handleResize();
 
@@ -989,7 +1714,9 @@
     }
 
     handleVisibilityChange() {
-      if (!document.hidden) {
+      if (document.hidden) {
+        this.input.reset();
+      } else {
         this.state.lastTimestamp = 0;
       }
     }
@@ -1009,7 +1736,7 @@
       const dt = Math.min(Math.max(rawDt, 0), CONFIG.timing.maxDeltaSeconds);
       this.state.lastTimestamp = timestamp;
 
-      Simulation.update(this.state, dt);
+      Simulation.update(this.state, this.input, dt);
       this.renderer.render(this.ctx, this.state);
 
       this.state.frameId = window.requestAnimationFrame(this.handleFrame);
@@ -1033,6 +1760,7 @@
 
     destroy() {
       this.stop();
+      this.input.destroy();
       this.ui.destroy();
       if (this.resizeObserver) {
         this.resizeObserver.disconnect();
@@ -1062,6 +1790,10 @@
       engine,
       config: CONFIG,
       levels: LEVELS,
+      collision: Collision,
+      setDebugHitbox(enabled) {
+        engine.state.player.debugHitbox = Boolean(enabled);
+      },
     });
   }
 
