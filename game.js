@@ -9,13 +9,21 @@
     Object.freeze({
       id: 1,
       code: '01',
-      name: 'Initiation',
-      difficulty: 'Rookie',
+      name: 'Absorption Training',
+      difficulty: 'Training',
       rating: 1,
-      timeLimit: 60,
+      timeLimit: 90,
+      tutorial: true,
+      enemyHpMult: 0.75,
+      enemySpeedMult: 0.62,
+      fireCooldownMult: 1.15,
+      projectileSpeedMult: 0.5,
+      projectileDamageMult: 0.45,
+      leadFactorMult: 0,
+      trainingEnergyValue: 15,
       accent: '#38bdf8',
       accentRgb: '56, 189, 248',
-      description: 'Calm containment grid built for precision calibration and basic flow.',
+      description: 'Low-hazard arena with 2 basic drones, slow bolts, and guided SPACE / E prompts.',
     }),
     Object.freeze({
       id: 2,
@@ -169,12 +177,17 @@
    * Enemy compositions per selected level so every sector immediately showcases distinct types.
    */
   const LEVEL_ENEMY_ROSTERS = Object.freeze({
-    1: Object.freeze(['drone', 'sentinel', 'striker']),
+    1: Object.freeze(['drone', 'drone']),
     2: Object.freeze(['drone', 'sentinel', 'striker', 'drone']),
     3: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'striker']),
     4: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'sentinel', 'striker']),
     5: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'sentinel', 'striker', 'striker']),
   });
+
+  const TRAINING_SPAWN_SLOTS = Object.freeze([
+    Object.freeze({ rx: 0.3, ry: 0.22 }),
+    Object.freeze({ rx: 0.7, ry: 0.22 }),
+  ]);
 
   /**
    * Central configuration for the arena visuals, responsive layout, player/enemy physics, and loop timing.
@@ -1745,17 +1758,21 @@
    * and enforces accurate boundary & separation collisions.
    */
   const EnemySystem = {
-    computeScaledHp(baseHp, levelId) {
+    computeScaledHp(baseHp, level) {
+      const levelId = typeof level === 'object' ? level.id : level;
+      const hpMult = typeof level === 'object' && level.enemyHpMult ? level.enemyHpMult : 1;
       const scale = 1 + Math.max(0, levelId - 1) * CONFIG.enemies.hpScalePerLevel;
-      return Math.round((baseHp * scale) / 5) * 5;
+      return Math.max(10, Math.round((baseHp * scale * hpMult) / 5) * 5);
     },
 
-    computeFireCooldown(baseCooldown, levelId) {
+    computeFireCooldown(baseCooldown, level) {
+      const levelId = typeof level === 'object' ? level.id : level;
+      const cdMult = typeof level === 'object' && level.fireCooldownMult ? level.fireCooldownMult : 1;
       const multiplier = Math.max(
         CONFIG.projectiles.minCooldownMultiplier,
         1 - Math.max(0, levelId - 1) * CONFIG.projectiles.cooldownScalePerLevel
       );
-      return baseCooldown * multiplier;
+      return baseCooldown * multiplier * cdMult;
     },
 
     computeRadius(type, arena) {
@@ -1765,9 +1782,10 @@
 
     createEnemy(state, typeId, slotIndex) {
       const type = ENEMY_TYPES[typeId] || ENEMY_TYPES.drone;
-      const slot = ENEMY_SPAWN_SLOTS[slotIndex % ENEMY_SPAWN_SLOTS.length];
       const { arena, player, selectedLevel } = state;
-      const maxHp = this.computeScaledHp(type.baseHp, selectedLevel.id);
+      const slots = selectedLevel.tutorial ? TRAINING_SPAWN_SLOTS : ENEMY_SPAWN_SLOTS;
+      const slot = slots[slotIndex % slots.length];
+      const maxHp = this.computeScaledHp(type.baseHp, selectedLevel);
       const radius = this.computeRadius(type, arena);
 
       const x = arena.x + slot.rx * arena.width;
@@ -1793,8 +1811,8 @@
         aiState: 'position',
         spawnProgress: 0,
         hitFlash: 0,
-        fireCooldown: this.computeFireCooldown(type.fireCooldown, selectedLevel.id),
-        fireTimer: 0.7 + slotIndex * 0.45,
+        fireCooldown: this.computeFireCooldown(type.fireCooldown, selectedLevel),
+        fireTimer: selectedLevel.tutorial ? 0.65 + slotIndex * 1.05 : 0.7 + slotIndex * 0.45,
         muzzleCharge: 0,
         dashDirX: 0,
         dashDirY: 0,
@@ -2005,10 +2023,13 @@
           enemy.muzzleCharge = 0;
         }
 
+        const speedMult = state.selectedLevel.enemySpeedMult || 1;
         const desired = this.computeAiDesiredVelocity(enemy, type, player, dt);
+        const targetVx = desired.vx * speedMult;
+        const targetVy = desired.vy * speedMult;
         const blend = 1 - Math.exp(-(type.accel / type.speed) * dt);
-        enemy.vx += (desired.vx - enemy.vx) * blend;
-        enemy.vy += (desired.vy - enemy.vy) * blend;
+        enemy.vx += (targetVx - enemy.vx) * blend;
+        enemy.vy += (targetVy - enemy.vy) * blend;
 
         enemy.x += enemy.vx * dt;
         enemy.y += enemy.vy * dt;
@@ -2768,16 +2789,25 @@
     fireFromEnemy(state, enemy, type) {
       const { player, selectedLevel } = state;
       const levelBoost = 1 + Math.max(0, selectedLevel.id - 1) * CONFIG.projectiles.speedScalePerLevel;
-      const speed = type.projectileSpeed * levelBoost;
-      const damage = Math.round(
-        type.projectileDamage * (1 + Math.max(0, selectedLevel.id - 1) * CONFIG.projectiles.damageScalePerLevel)
+      const speedMult = selectedLevel.projectileSpeedMult ?? 1;
+      const damageMult = selectedLevel.projectileDamageMult ?? 1;
+      const leadMult = selectedLevel.leadFactorMult ?? 1;
+      const speed = type.projectileSpeed * levelBoost * speedMult;
+      const damage = Math.max(
+        4,
+        Math.round(
+          type.projectileDamage *
+            (1 + Math.max(0, selectedLevel.id - 1) * CONFIG.projectiles.damageScalePerLevel) *
+            damageMult
+        )
       );
+      const energyValue = selectedLevel.trainingEnergyValue ?? type.energyValue;
 
       // Predict a modest fraction of player motion for realistic dynamic aiming.
       const dist = Math.hypot(player.x - enemy.x, player.y - enemy.y);
       const travelTime = Math.min(0.65, dist / speed);
-      const aimX = player.x + player.vx * travelTime * type.leadFactor;
-      const aimY = player.y + player.vy * travelTime * type.leadFactor;
+      const aimX = player.x + player.vx * travelTime * type.leadFactor * leadMult;
+      const aimY = player.y + player.vy * travelTime * type.leadFactor * leadMult;
       const baseAngle = Math.atan2(aimY - enemy.y, aimX - enemy.x);
 
       const scale = type.radius > 0 ? enemy.radius / type.radius : 1;
@@ -2802,7 +2832,7 @@
             accent: type.accent,
             accentRgb: type.accentRgb,
             bouncesLeft: type.projectileBounces,
-            energyValue: type.energyValue,
+            energyValue,
             damage,
           });
         }
@@ -2816,11 +2846,11 @@
         y: muzzleY,
         angle: baseAngle,
         speed,
-        radius: type.projectileRadius,
+        radius: selectedLevel.tutorial ? type.projectileRadius + 2 : type.projectileRadius,
         accent: type.accent,
         accentRgb: type.accentRgb,
         bouncesLeft: type.projectileBounces,
-        energyValue: type.energyValue,
+        energyValue,
         damage,
       });
     },
@@ -3733,6 +3763,12 @@
         menuPanel: document.getElementById('menu-panel'),
         arenaHeader: document.getElementById('arena-header'),
         controlsDock: document.getElementById('controls-dock'),
+        tutorialBanner: document.getElementById('tutorial-banner'),
+        tutorialStepLabel: document.getElementById('tutorial-step-label'),
+        tutorialMessage: document.getElementById('tutorial-message'),
+        tutDot1: document.getElementById('tut-dot-1'),
+        tutDot2: document.getElementById('tut-dot-2'),
+        tutDot3: document.getElementById('tut-dot-3'),
         hudLevelValue: document.getElementById('hud-level-value'),
         hudLevelName: document.getElementById('hud-level-name'),
         hudTimerBox: document.getElementById('hud-timer-box'),
@@ -3793,6 +3829,7 @@
       this.syncCombatHud(true);
       this.bindEvents();
       this.lastHudKey = '';
+      this.lastTutorialStep = -1;
       this.lastScoreSeen = 0;
       this.scorePopTimeout = 0;
     }
@@ -3886,7 +3923,89 @@
             : 'Empty';
       }
 
+      this.syncTutorialBanner();
       this.syncEnergyHud(force);
+    }
+
+    syncTutorialBanner() {
+      const banner = this.elements.tutorialBanner;
+      if (!banner) return;
+
+      const state = this.engine.state;
+      const show =
+        state.view === 'arena' &&
+        Boolean(state.selectedLevel.tutorial) &&
+        state.combatStatus === 'playing' &&
+        state.enemies.length > 0;
+
+      if (!show) {
+        if (this.lastTutorialStep !== 0) {
+          this.lastTutorialStep = 0;
+          banner.classList.add('is-hidden');
+          banner.setAttribute('aria-hidden', 'true');
+        }
+        return;
+      }
+
+      const { player } = state;
+      let step = 1;
+      if (!player.hasAbsorbed) {
+        step = 1;
+      } else if (!player.hasReleased && player.storedEnergy > 0) {
+        step = 2;
+      } else if (!player.hasReleased && player.storedEnergy <= 0) {
+        step = 1;
+      } else {
+        step = 3;
+      }
+
+      const remaining = state.enemies.length;
+      const stateKey = step * 10 + remaining;
+      if (this.lastTutorialStep === stateKey) return;
+      this.lastTutorialStep = stateKey;
+
+      banner.classList.remove('is-hidden', 'is-step-release', 'is-step-clear');
+      banner.setAttribute('aria-hidden', 'false');
+
+      const d1 = this.elements.tutDot1;
+      const d2 = this.elements.tutDot2;
+      const d3 = this.elements.tutDot3;
+      [d1, d2, d3].forEach((d) => d?.classList.remove('is-active', 'is-done'));
+
+      if (step === 1) {
+        d1?.classList.add('is-active');
+        if (this.elements.tutorialStepLabel) {
+          this.elements.tutorialStepLabel.textContent = 'Training · Step 1 / 3';
+        }
+        if (this.elements.tutorialMessage) {
+          this.elements.tutorialMessage.innerHTML =
+            'Hold <span class="tut-key key-absorb">SPACE</span> to raise your shield and absorb the slow enemy bolt.';
+        }
+      } else if (step === 2) {
+        banner.classList.add('is-step-release');
+        d1?.classList.add('is-done');
+        d2?.classList.add('is-active');
+        if (this.elements.tutorialStepLabel) {
+          this.elements.tutorialStepLabel.textContent = 'Training · Step 2 / 3';
+        }
+        if (this.elements.tutorialMessage) {
+          this.elements.tutorialMessage.innerHTML =
+            'Energy stored! Press <span class="tut-key key-release">E</span> to release it and damage a training drone.';
+        }
+      } else {
+        banner.classList.add('is-step-clear');
+        d1?.classList.add('is-done');
+        d2?.classList.add('is-done');
+        d3?.classList.add('is-active');
+        if (this.elements.tutorialStepLabel) {
+          this.elements.tutorialStepLabel.textContent = 'Training · Step 3 / 3';
+        }
+        if (this.elements.tutorialMessage) {
+          const targetLabel = remaining === 1 ? '1 target' : `${remaining} targets`;
+          this.elements.tutorialMessage.innerHTML =
+            `Nice shot! Absorb with <span class="tut-key key-absorb">SPACE</span> &amp; release with <span class="tut-key key-release">E</span> to clear ${targetLabel}.`;
+        }
+      }
     }
 
     showOutcomeModal(status) {
@@ -4113,6 +4232,7 @@
       this.engine.state.defeatedCount = 0;
       this.engine.state.damageVignette = 0;
       this.lastScoreSeen = 0;
+      this.lastTutorialStep = -1;
       ProjectileSystem.clear(this.engine.state);
       VfxSystem.clear(this.engine.state);
       PlayerSystem.spawnAtBottomCenter(this.engine.state);
@@ -4148,6 +4268,9 @@
       this.elements.arenaHeader?.setAttribute('aria-hidden', 'true');
       this.elements.controlsDock?.classList.add('is-hidden');
       this.elements.controlsDock?.setAttribute('aria-hidden', 'true');
+      this.elements.tutorialBanner?.classList.add('is-hidden');
+      this.elements.tutorialBanner?.setAttribute('aria-hidden', 'true');
+      this.lastTutorialStep = -1;
 
       this.elements.menuOverlay?.classList.add('is-open');
       this.elements.menuOverlay?.setAttribute('aria-hidden', 'false');
