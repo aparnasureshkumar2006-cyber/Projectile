@@ -59,7 +59,87 @@
   ]);
 
   /**
-   * Central configuration for the arena visuals, responsive layout, player physics, and loop timing.
+   * Enemy archetype definitions with distinct silhouettes, palettes, HP, and AI behaviors.
+   */
+  const ENEMY_TYPES = Object.freeze({
+    drone: Object.freeze({
+      id: 'drone',
+      label: 'Drone',
+      radius: 17,
+      baseHp: 40,
+      speed: 145,
+      accel: 520,
+      turnRate: 8,
+      preferredRange: 185,
+      rangeBand: 36,
+      ai: 'orbit',
+      accent: '#f59e0b',
+      accentRgb: '245, 158, 11',
+      hullTop: '#3a2d14',
+      hullBottom: '#161108',
+    }),
+    sentinel: Object.freeze({
+      id: 'sentinel',
+      label: 'Sentinel',
+      radius: 23,
+      baseHp: 100,
+      speed: 86,
+      accel: 290,
+      turnRate: 4.5,
+      preferredRange: 120,
+      rangeBand: 24,
+      ai: 'advance',
+      accent: '#fb7185',
+      accentRgb: '251, 113, 133',
+      hullTop: '#3d1c29',
+      hullBottom: '#190b12',
+    }),
+    striker: Object.freeze({
+      id: 'striker',
+      label: 'Striker',
+      radius: 19,
+      baseHp: 65,
+      speed: 132,
+      dashSpeed: 290,
+      accel: 640,
+      turnRate: 9.5,
+      preferredRange: 215,
+      rangeBand: 42,
+      ai: 'strafe_dash',
+      accent: '#c084fc',
+      accentRgb: '192, 132, 252',
+      hullTop: '#2e1a47',
+      hullBottom: '#120a21',
+    }),
+  });
+
+  /**
+   * Normalized spawn anchor points inside the arena (rx, ry in 0..1).
+   * Kept spread apart across upper and flank zones, well clear of the player's bottom-center spawn.
+   */
+  const ENEMY_SPAWN_SLOTS = Object.freeze([
+    Object.freeze({ rx: 0.2, ry: 0.2 }),
+    Object.freeze({ rx: 0.5, ry: 0.16 }),
+    Object.freeze({ rx: 0.8, ry: 0.2 }),
+    Object.freeze({ rx: 0.14, ry: 0.44 }),
+    Object.freeze({ rx: 0.86, ry: 0.44 }),
+    Object.freeze({ rx: 0.34, ry: 0.3 }),
+    Object.freeze({ rx: 0.66, ry: 0.3 }),
+  ]);
+
+  /**
+   * Enemy compositions per selected level so every sector immediately showcases distinct types.
+   */
+  const LEVEL_ENEMY_ROSTERS = Object.freeze({
+    1: Object.freeze(['drone', 'sentinel', 'striker']),
+    2: Object.freeze(['drone', 'sentinel', 'striker', 'drone']),
+    3: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'striker']),
+    4: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'sentinel', 'striker']),
+    5: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'sentinel', 'striker', 'striker']),
+  });
+
+  /**
+   * Central configuration for the arena visuals, responsive layout, player/enemy physics, and loop timing.
    */
   const CONFIG = Object.freeze({
     timing: Object.freeze({
@@ -96,6 +176,17 @@
       visorScanSpeed: 2.1,
       coreRotateSpeed: 1.15,
       contactGlowDecay: 4.5,
+    }),
+    enemies: Object.freeze({
+      hpScalePerLevel: 0.15,
+      spawnFadeDuration: 0.55,
+      separationPadding: 14,
+      separationForce: 420,
+      hitFlashDecay: 5.2,
+      dashCycleDuration: 3.6,
+      dashWindupStart: 2.45,
+      dashStart: 3.0,
+      dashEnd: 3.42,
     }),
     palette: Object.freeze({
       voidOuter: '#050810',
@@ -191,6 +282,8 @@
       reducedMotion: false,
       particles: createAmbientParticles(CONFIG.ambient.particleCount),
       player: createInitialPlayerState(),
+      enemies: [],
+      nextEnemyId: 1,
       viewport: {
         width: 0,
         height: 0,
@@ -262,6 +355,40 @@
       const dy = by - ay;
       const combined = ar + br;
       return dx * dx + dy * dy <= combined * combined;
+    },
+
+    /**
+     * Separates two overlapping circles cleanly by distributing push based on inverse weights.
+     * Defaults to equal split (0.5 / 0.5). Returns true if an overlap was resolved.
+     */
+    resolveCircleOverlap(a, b, aWeight = 0.5, padding = 0) {
+      let dx = b.x - a.x;
+      let dy = b.y - a.y;
+      let distSq = dx * dx + dy * dy;
+      const minDist = a.radius + b.radius + padding;
+
+      if (distSq >= minDist * minDist) {
+        return false;
+      }
+
+      if (distSq < 1e-6) {
+        dx = 1;
+        dy = 0;
+        distSq = 1;
+      }
+
+      const dist = Math.sqrt(distSq);
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const overlap = minDist - dist;
+      const bWeight = 1 - aWeight;
+
+      a.x -= nx * overlap * aWeight;
+      a.y -= ny * overlap * aWeight;
+      b.x += nx * overlap * bWeight;
+      b.y += ny * overlap * bWeight;
+
+      return true;
     },
 
     /**
@@ -881,6 +1008,596 @@
   };
 
   /**
+   * Shortest-arc angle interpolation helper for smooth entity facing rotation.
+   */
+  function lerpAngle(current, target, factor) {
+    let diff = (target - current + Math.PI) % (Math.PI * 2);
+    if (diff < 0) diff += Math.PI * 2;
+    diff -= Math.PI;
+    return current + diff * Math.min(1, factor);
+  }
+
+  /**
+   * EnemySystem module: spawns distinct enemy archetypes across the arena,
+   * tracks health values, executes AI movement behaviors, faces the player,
+   * and enforces accurate boundary & separation collisions.
+   */
+  const EnemySystem = {
+    computeScaledHp(baseHp, levelId) {
+      const scale = 1 + Math.max(0, levelId - 1) * CONFIG.enemies.hpScalePerLevel;
+      return Math.round((baseHp * scale) / 5) * 5;
+    },
+
+    computeRadius(type, arena) {
+      const scale = Math.min(1.08, Math.max(0.76, arena.minDimension / 560));
+      return Math.round(type.radius * scale);
+    },
+
+    createEnemy(state, typeId, slotIndex) {
+      const type = ENEMY_TYPES[typeId] || ENEMY_TYPES.drone;
+      const slot = ENEMY_SPAWN_SLOTS[slotIndex % ENEMY_SPAWN_SLOTS.length];
+      const { arena, player, selectedLevel } = state;
+      const maxHp = this.computeScaledHp(type.baseHp, selectedLevel.id);
+      const radius = this.computeRadius(type, arena);
+
+      const x = arena.x + slot.rx * arena.width;
+      const y = arena.y + slot.ry * arena.height;
+      const angle = Math.atan2(player.y - y, player.x - x);
+
+      const enemy = {
+        id: state.nextEnemyId,
+        typeId: type.id,
+        label: type.label,
+        ai: type.ai,
+        x,
+        y,
+        vx: 0,
+        vy: 0,
+        radius,
+        angle,
+        hp: maxHp,
+        maxHp,
+        orbitDir: slotIndex % 2 === 0 ? 1 : -1,
+        animTime: slotIndex * 1.15,
+        aiTimer: (slotIndex * 0.9) % CONFIG.enemies.dashCycleDuration,
+        aiState: 'position',
+        spawnProgress: 0,
+        hitFlash: 0,
+        dashDirX: 0,
+        dashDirY: 0,
+        accent: type.accent,
+        accentRgb: type.accentRgb,
+      };
+
+      state.nextEnemyId += 1;
+      Collision.resolveCircleArena(enemy, arena);
+      return enemy;
+    },
+
+    spawnWaveForLevel(state) {
+      const roster = LEVEL_ENEMY_ROSTERS[state.selectedLevel.id] || LEVEL_ENEMY_ROSTERS[1];
+      state.enemies = roster.map((typeId, index) => this.createEnemy(state, typeId, index));
+    },
+
+    syncToResize(state, prevArena) {
+      if (!state.enemies.length) return;
+      const { arena } = state;
+
+      for (let i = 0; i < state.enemies.length; i += 1) {
+        const enemy = state.enemies[i];
+        const type = ENEMY_TYPES[enemy.typeId] || ENEMY_TYPES.drone;
+        enemy.radius = this.computeRadius(type, arena);
+
+        if (prevArena && prevArena.width > 0 && prevArena.height > 0) {
+          const relX = (enemy.x - prevArena.x) / prevArena.width;
+          const relY = (enemy.y - prevArena.y) / prevArena.height;
+          enemy.x = arena.x + Math.min(Math.max(relX, 0), 1) * arena.width;
+          enemy.y = arena.y + Math.min(Math.max(relY, 0), 1) * arena.height;
+        }
+
+        Collision.resolveCircleArena(enemy, arena);
+      }
+    },
+
+    /**
+     * Applies damage to an enemy entity and removes it when HP reaches 0.
+     * Ready for future projectile/absorption combat hooks.
+     */
+    damageEnemy(state, enemyId, amount) {
+      const idx = state.enemies.findIndex((e) => e.id === enemyId);
+      if (idx === -1 || amount <= 0) return null;
+
+      const enemy = state.enemies[idx];
+      enemy.hp = Math.max(0, enemy.hp - amount);
+      enemy.hitFlash = 1;
+
+      if (enemy.hp <= 0) {
+        state.enemies.splice(idx, 1);
+        return { id: enemyId, hp: 0, defeated: true };
+      }
+
+      return { id: enemyId, hp: enemy.hp, defeated: false };
+    },
+
+    computeAiDesiredVelocity(enemy, type, player, dt) {
+      const dx = player.x - enemy.x;
+      const dy = player.y - enemy.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const dirX = dx / dist;
+      const dirY = dy / dist;
+      const perpX = -dirY * enemy.orbitDir;
+      const perpY = dirX * enemy.orbitDir;
+
+      if (enemy.ai === 'orbit') {
+        // Drone: closes into preferred orbit band, then weaves and circles the player.
+        let radial = 0;
+        if (dist > type.preferredRange + type.rangeBand) {
+          radial = 0.85;
+        } else if (dist < type.preferredRange - type.rangeBand) {
+          radial = -0.75;
+        } else {
+          radial = Math.sin(enemy.animTime * 1.6) * 0.25;
+        }
+
+        const dirLen = Math.hypot(dirX * radial + perpX * 0.9, dirY * radial + perpY * 0.9) || 1;
+        enemy.aiState = 'orbit';
+        return {
+          vx: ((dirX * radial + perpX * 0.9) / dirLen) * type.speed,
+          vy: ((dirY * radial + perpY * 0.9) / dirLen) * type.speed,
+        };
+      }
+
+      if (enemy.ai === 'advance') {
+        // Sentinel: steady armored pursuit up to its standoff buffer, with subtle lateral drift.
+        let radial = 0;
+        if (dist > type.preferredRange + type.rangeBand) {
+          radial = 1;
+        } else if (dist < type.preferredRange - 12) {
+          radial = -0.5;
+        }
+        const sway = Math.sin(enemy.animTime * 1.1) * 0.3;
+        enemy.aiState = radial > 0 ? 'advance' : 'hold';
+        return {
+          vx: (dirX * radial + perpX * sway) * type.speed,
+          vy: (dirY * radial + perpY * sway) * type.speed,
+        };
+      }
+
+      // Striker: cycles between lateral strafing, brief dash telegraph, and forward lunge.
+      const { dashCycleDuration, dashWindupStart, dashStart, dashEnd } = CONFIG.enemies;
+      enemy.aiTimer = (enemy.aiTimer + dt) % dashCycleDuration;
+
+      if (enemy.aiTimer < dashWindupStart) {
+        enemy.aiState = 'strafe';
+        let radial = 0;
+        if (dist > type.preferredRange + type.rangeBand) radial = 0.72;
+        else if (dist < type.preferredRange - type.rangeBand) radial = -0.68;
+
+        const blendX = dirX * radial + perpX * 0.85;
+        const blendY = dirY * radial + perpY * 0.85;
+        const mag = Math.hypot(blendX, blendY) || 1;
+        return {
+          vx: (blendX / mag) * type.speed,
+          vy: (blendY / mag) * type.speed,
+        };
+      }
+
+      if (enemy.aiTimer < dashStart) {
+        // Lock target bearing during brief windup telegraph.
+        enemy.aiState = 'windup';
+        enemy.dashDirX = dirX;
+        enemy.dashDirY = dirY;
+        return { vx: -dirX * 36, vy: -dirY * 36 };
+      }
+
+      if (enemy.aiTimer < dashEnd) {
+        enemy.aiState = 'dash';
+        return {
+          vx: enemy.dashDirX * type.dashSpeed,
+          vy: enemy.dashDirY * type.dashSpeed,
+        };
+      }
+
+      enemy.aiState = 'recover';
+      return {
+        vx: perpX * type.speed * 0.55 - dirX * type.speed * 0.35,
+        vy: perpY * type.speed * 0.55 - dirY * type.speed * 0.35,
+      };
+    },
+
+    update(state, dt) {
+      if (state.view !== 'arena' || !state.enemies.length) return;
+
+      const { enemies, player, arena } = state;
+      const { spawnFadeDuration, hitFlashDecay, separationPadding } = CONFIG.enemies;
+
+      for (let i = 0; i < enemies.length; i += 1) {
+        const enemy = enemies[i];
+        const type = ENEMY_TYPES[enemy.typeId] || ENEMY_TYPES.drone;
+
+        if (!state.reducedMotion) {
+          enemy.animTime += dt;
+        }
+        enemy.spawnProgress = Math.min(1, enemy.spawnProgress + dt / spawnFadeDuration);
+        enemy.hitFlash = Math.max(0, enemy.hitFlash - hitFlashDecay * dt);
+
+        // Smoothly rotate to face the player's current position.
+        const targetAngle = Math.atan2(player.y - enemy.y, player.x - enemy.x);
+        enemy.angle = lerpAngle(enemy.angle, targetAngle, type.turnRate * dt);
+
+        if (enemy.spawnProgress < 0.7) {
+          continue;
+        }
+
+        const desired = this.computeAiDesiredVelocity(enemy, type, player, dt);
+        const blend = 1 - Math.exp(-(type.accel / type.speed) * dt);
+        enemy.vx += (desired.vx - enemy.vx) * blend;
+        enemy.vy += (desired.vy - enemy.vy) * blend;
+
+        enemy.x += enemy.vx * dt;
+        enemy.y += enemy.vy * dt;
+      }
+
+      // Enemy-vs-enemy soft separation so units never stack inside one another.
+      for (let i = 0; i < enemies.length; i += 1) {
+        for (let j = i + 1; j < enemies.length; j += 1) {
+          Collision.resolveCircleOverlap(enemies[i], enemies[j], 0.5, separationPadding);
+        }
+      }
+
+      // Keep enemies clear of the player hitbox and strictly inside the chamfered arena.
+      for (let i = 0; i < enemies.length; i += 1) {
+        const enemy = enemies[i];
+        Collision.resolveCircleOverlap(enemy, player, 0.85, 2);
+        Collision.resolveCircleArena(enemy, arena);
+      }
+
+      // Ensure player wasn't nudged out of bounds by enemy separation.
+      Collision.resolveCircleArena(player, arena);
+    },
+  };
+
+  /**
+   * EnemyRenderer module: renders each visually distinct enemy archetype facing the player,
+   * with animated thrusters/shields/telegraphs and crisp non-rotating health bars.
+   */
+  const EnemyRenderer = {
+    drawDrone(ctx, enemy, type, pulse) {
+      const flicker = 0.8 + 0.25 * Math.sin(enemy.animTime * 26);
+
+      // Rear twin thruster exhaust.
+      const exhaustLen = 10 * flicker + Math.hypot(enemy.vx, enemy.vy) * 0.04;
+      const drawJet = (jy) => {
+        const grad = ctx.createLinearGradient(-12, jy, -12 - exhaustLen, jy);
+        grad.addColorStop(0, 'rgba(255, 247, 237, 0.92)');
+        grad.addColorStop(0.4, `rgba(${type.accentRgb}, 0.85)`);
+        grad.addColorStop(1, `rgba(${type.accentRgb}, 0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(-11, jy - 2.6);
+        ctx.lineTo(-11, jy + 2.6);
+        ctx.lineTo(-11 - exhaustLen, jy);
+        ctx.closePath();
+        ctx.fill();
+      };
+      drawJet(-6);
+      drawJet(6);
+
+      // Swept chevron interceptor hull pointing along +X.
+      ctx.beginPath();
+      ctx.moveTo(18, 0);
+      ctx.lineTo(-8, -15);
+      ctx.lineTo(-14, -10);
+      ctx.lineTo(-9, 0);
+      ctx.lineTo(-14, 10);
+      ctx.lineTo(-8, 15);
+      ctx.closePath();
+
+      const grad = ctx.createLinearGradient(-14, 0, 18, 0);
+      grad.addColorStop(0, type.hullBottom);
+      grad.addColorStop(0.65, type.hullTop);
+      grad.addColorStop(1, '#523b16');
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      ctx.strokeStyle = enemy.hitFlash > 0.2 ? '#ffffff' : type.accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Inner wing trim lines.
+      ctx.strokeStyle = `rgba(${type.accentRgb}, 0.52)`;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(9, 0);
+      ctx.lineTo(-9, -9.5);
+      ctx.moveTo(9, 0);
+      ctx.lineTo(-9, 9.5);
+      ctx.stroke();
+
+      // Pulsing central optic eye.
+      ctx.beginPath();
+      ctx.arc(3, 0, 4.2 + pulse * 0.8, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(${type.accentRgb}, 0.9)`;
+      ctx.shadowColor = type.accent;
+      ctx.shadowBlur = 10;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(4.4, 0, 1.8, 0, Math.PI * 2);
+      ctx.fillStyle = '#fffbeb';
+      ctx.fill();
+    },
+
+    drawSentinel(ctx, enemy, type, pulse) {
+      // Rotating outer hex shield segments.
+      ctx.save();
+      ctx.rotate(enemy.animTime * 0.85);
+      ctx.strokeStyle = `rgba(${type.accentRgb}, ${(0.34 + pulse * 0.16).toFixed(3)})`;
+      ctx.lineWidth = 1.8;
+      for (let i = 0; i < 6; i += 1) {
+        const a0 = i * (Math.PI / 3) + 0.12;
+        ctx.beginPath();
+        ctx.arc(0, 0, 26.5, a0, a0 + 0.55);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Heavy hexagonal armored body.
+      ctx.beginPath();
+      for (let i = 0; i < 6; i += 1) {
+        const angle = i * (Math.PI / 3);
+        const px = Math.cos(angle) * 20.5;
+        const py = Math.sin(angle) * 20.5;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+
+      const grad = ctx.createLinearGradient(-20, -14, 20, 14);
+      grad.addColorStop(0, type.hullBottom);
+      grad.addColorStop(0.55, type.hullTop);
+      grad.addColorStop(1, '#582236');
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      ctx.strokeStyle = enemy.hitFlash > 0.2 ? '#ffffff' : type.accent;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      // Twin forward armored shield plates facing the player (+X).
+      const plateShift = Math.sin(enemy.animTime * 2.4) * 1.1;
+      const drawShieldPlate = (dir) => {
+        ctx.save();
+        ctx.translate(plateShift, dir * 1.2);
+        ctx.beginPath();
+        ctx.moveTo(11, dir * 5.5);
+        ctx.lineTo(22.5, dir * 3.5);
+        ctx.lineTo(21, dir * 13);
+        ctx.lineTo(10, dir * 15);
+        ctx.closePath();
+        ctx.fillStyle = '#28111b';
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${type.accentRgb}, 0.82)`;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.restore();
+      };
+      drawShieldPlate(-1);
+      drawShieldPlate(1);
+
+      // Glowing reactor core & forward sensor slit.
+      const coreGlow = ctx.createRadialGradient(0, 0, 1, 0, 0, 10.5);
+      coreGlow.addColorStop(0, 'rgba(255, 241, 242, 0.96)');
+      coreGlow.addColorStop(0.45, `rgba(${type.accentRgb}, ${(0.72 + pulse * 0.25).toFixed(3)})`);
+      coreGlow.addColorStop(1, `rgba(${type.accentRgb}, 0)`);
+      ctx.fillStyle = coreGlow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 10.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#ffe4e6';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.8, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = type.accent;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(6, -3);
+      ctx.lineTo(15, 0);
+      ctx.lineTo(6, 3);
+      ctx.stroke();
+    },
+
+    drawStriker(ctx, enemy, type, pulse) {
+      const isWindup = enemy.aiState === 'windup';
+      const isDash = enemy.aiState === 'dash';
+      const jawFlare = isWindup ? 3.2 : isDash ? -1.4 : Math.sin(enemy.animTime * 4) * 1.1;
+
+      // Dash windup telegraph ring.
+      if (isWindup) {
+        const windupPulse = 0.5 + 0.5 * Math.sin(enemy.animTime * 28);
+        ctx.strokeStyle = `rgba(${type.accentRgb}, ${(0.45 + windupPulse * 0.45).toFixed(3)})`;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, 24 + windupPulse * 5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Rear spike plume.
+      const jetLen = (isDash ? 24 : 11) * (0.85 + 0.2 * Math.sin(enemy.animTime * 30));
+      const jetGrad = ctx.createLinearGradient(-16, 0, -16 - jetLen, 0);
+      jetGrad.addColorStop(0, '#faf5ff');
+      jetGrad.addColorStop(0.4, `rgba(${type.accentRgb}, 0.9)`);
+      jetGrad.addColorStop(1, `rgba(${type.accentRgb}, 0)`);
+      ctx.fillStyle = jetGrad;
+      ctx.beginPath();
+      ctx.moveTo(-14, -4.5);
+      ctx.lineTo(-14, 4.5);
+      ctx.lineTo(-14 - jetLen, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Elongated twin forward prong jaws.
+      const drawProng = (dir) => {
+        ctx.beginPath();
+        ctx.moveTo(0, dir * (5.5 + jawFlare * 0.35));
+        ctx.lineTo(22, dir * (4.5 + jawFlare));
+        ctx.lineTo(13, dir * (10.5 + jawFlare * 0.6));
+        ctx.lineTo(-7, dir * 13.5);
+        ctx.lineTo(-13, dir * 6.5);
+        ctx.closePath();
+        ctx.fillStyle = type.hullTop;
+        ctx.fill();
+        ctx.strokeStyle = enemy.hitFlash > 0.2 ? '#ffffff' : type.accent;
+        ctx.lineWidth = 1.35;
+        ctx.stroke();
+      };
+      drawProng(-1);
+      drawProng(1);
+
+      // Sharp diamond spine hull.
+      ctx.beginPath();
+      ctx.moveTo(15, 0);
+      ctx.lineTo(-2, -10.5);
+      ctx.lineTo(-17, 0);
+      ctx.lineTo(-2, 10.5);
+      ctx.closePath();
+
+      const grad = ctx.createLinearGradient(-17, 0, 15, 0);
+      grad.addColorStop(0, type.hullBottom);
+      grad.addColorStop(0.6, type.hullTop);
+      grad.addColorStop(1, '#581c87');
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      ctx.strokeStyle = enemy.hitFlash > 0.2 ? '#ffffff' : type.accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Electric energy spine slit.
+      ctx.strokeStyle = isDash ? '#faf5ff' : `rgba(233, 213, 255, ${(0.65 + pulse * 0.3).toFixed(3)})`;
+      ctx.lineWidth = isDash ? 2.4 : 1.7;
+      ctx.shadowColor = type.accent;
+      ctx.shadowBlur = isWindup || isDash ? 14 : 8;
+      ctx.beginPath();
+      ctx.moveTo(-10, 0);
+      ctx.lineTo(9, 0);
+      ctx.stroke();
+    },
+
+    drawHealthBar(ctx, enemy) {
+      const ratio = Math.max(0, Math.min(1, enemy.hp / enemy.maxHp));
+      const barWidth = Math.max(38, enemy.radius * 2.15);
+      const barHeight = 5;
+      const x = enemy.x - barWidth * 0.5;
+      const y = enemy.y - enemy.radius - 17;
+
+      // Crisp HP numeric readout above the bar.
+      ctx.save();
+      ctx.font = '600 9px ui-monospace, "Cascadia Code", Menlo, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = `rgba(241, 245, 249, ${(0.88 * enemy.spawnProgress).toFixed(3)})`;
+      ctx.fillText(`${Math.ceil(enemy.hp)}/${enemy.maxHp}`, enemy.x, y - 3);
+
+      // Bar container.
+      ctx.globalAlpha = enemy.spawnProgress;
+      ctx.fillStyle = 'rgba(4, 8, 18, 0.85)';
+      ctx.beginPath();
+      ctx.roundRect(x - 1, y - 1, barWidth + 2, barHeight + 2, 3.5);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(${enemy.accentRgb}, 0.45)`;
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+
+      // Dynamic color shift when health drops low.
+      let fillColor = enemy.accent;
+      if (ratio <= 0.35) fillColor = '#ef4444';
+      else if (ratio <= 0.65 && enemy.typeId === 'sentinel') fillColor = '#f59e0b';
+
+      if (ratio > 0) {
+        ctx.fillStyle = fillColor;
+        ctx.beginPath();
+        ctx.roundRect(x, y, barWidth * ratio, barHeight, 2.5);
+        ctx.fill();
+      }
+      ctx.restore();
+    },
+
+    render(ctx, state) {
+      if (state.view !== 'arena' || !state.enemies.length) return;
+
+      for (let i = 0; i < state.enemies.length; i += 1) {
+        const enemy = state.enemies[i];
+        const type = ENEMY_TYPES[enemy.typeId] || ENEMY_TYPES.drone;
+        const baseScale = type.radius > 0 ? enemy.radius / type.radius : 1;
+        const spawnScale = 0.45 + 0.55 * enemy.spawnProgress;
+        const pulse = 0.5 + 0.5 * Math.sin(enemy.animTime * 4.2);
+        const bobY = state.reducedMotion ? 0 : Math.sin(enemy.animTime * 2.8) * 2.1;
+
+        // Materialization ring during spawn-in.
+        if (enemy.spawnProgress < 1) {
+          ctx.save();
+          const ringR = enemy.radius * (2.2 - enemy.spawnProgress * 1.1);
+          ctx.strokeStyle = `rgba(${type.accentRgb}, ${((1 - enemy.spawnProgress) * 0.7).toFixed(3)})`;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(enemy.x, enemy.y, ringR, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Ground shadow.
+        ctx.save();
+        ctx.translate(enemy.x, enemy.y + enemy.radius * 0.85);
+        ctx.scale(spawnScale, 0.34 * spawnScale);
+        const shadow = ctx.createRadialGradient(0, 0, 2, 0, 0, enemy.radius * 1.1);
+        shadow.addColorStop(0, `rgba(${type.accentRgb}, ${(0.24 * enemy.spawnProgress).toFixed(3)})`);
+        shadow.addColorStop(1, 'rgba(2, 6, 16, 0)');
+        ctx.fillStyle = shadow;
+        ctx.beginPath();
+        ctx.arc(0, 0, enemy.radius * 1.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        // Enemy chassis facing the player.
+        ctx.save();
+        ctx.globalAlpha = enemy.spawnProgress;
+        ctx.translate(enemy.x, enemy.y + bobY);
+        ctx.rotate(enemy.angle);
+        ctx.scale(baseScale * spawnScale, baseScale * spawnScale);
+
+        if (enemy.typeId === 'sentinel') {
+          this.drawSentinel(ctx, enemy, type, pulse);
+        } else if (enemy.typeId === 'striker') {
+          this.drawStriker(ctx, enemy, type, pulse);
+        } else {
+          this.drawDrone(ctx, enemy, type, pulse);
+        }
+        ctx.restore();
+
+        // Non-rotating health bar & numeric value.
+        this.drawHealthBar(ctx, enemy);
+
+        // Optional hitbox debug overlay.
+        if (state.player.debugHitbox) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(248, 113, 113, 0.88)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(enemy.x, enemy.y, enemy.radius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    },
+  };
+
+  /**
    * Viewport module: manages responsive sizing, DPR scaling, and arena bounds.
    */
   const Viewport = {
@@ -942,6 +1659,7 @@
       state.arena = this.computeArenaBounds(width, height);
 
       PlayerSystem.syncToResize(state, prevArena);
+      EnemySystem.syncToResize(state, prevArena);
     },
   };
 
@@ -1374,7 +2092,7 @@
         ctx.fillText('WASD / ARROWS TO MOVE', centerX, y + height - 12);
       }
 
-      const loopLabel = `POS ${Math.round(state.player.x - x)},${Math.round(state.player.y - y)}`;
+      const loopLabel = `HOSTILES ${state.enemies.length} · POS ${Math.round(state.player.x - x)},${Math.round(state.player.y - y)}`;
       ctx.textAlign = 'right';
       ctx.fillStyle = CONFIG.palette.textMuted;
       ctx.fillText(loopLabel, x + width - 18, y + height - 12);
@@ -1397,6 +2115,7 @@
 
       this.drawContainmentRings(ctx, state);
       this.drawCenterReticle(ctx, state);
+      EnemyRenderer.render(ctx, state);
       PlayerRenderer.render(ctx, state);
       this.drawArenaReadout(ctx, state);
     }
@@ -1434,6 +2153,7 @@
       }
 
       PlayerSystem.update(state, input, dt);
+      EnemySystem.update(state, dt);
     },
   };
 
@@ -1586,6 +2306,7 @@
       this.closeModal(false);
       this.engine.state.view = 'arena';
       PlayerSystem.spawnAtBottomCenter(this.engine.state);
+      EnemySystem.spawnWaveForLevel(this.engine.state);
       this.engine.input.setEnabled(true);
 
       this.elements.menuOverlay?.classList.remove('is-open');
@@ -1790,7 +2511,13 @@
       engine,
       config: CONFIG,
       levels: LEVELS,
+      enemyTypes: ENEMY_TYPES,
       collision: Collision,
+      enemies: Object.freeze({
+        list: () => engine.state.enemies.map((e) => ({ ...e })),
+        damage: (id, amount) => EnemySystem.damageEnemy(engine.state, id, amount),
+        respawn: () => EnemySystem.spawnWaveForLevel(engine.state),
+      }),
       setDebugHitbox(enabled) {
         engine.state.player.debugHitbox = Boolean(enabled);
       },
