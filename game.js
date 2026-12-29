@@ -207,6 +207,7 @@
       shieldMoveScale: 0.8,
       shieldFadeSpeed: 12,
       maxEnergy: 100,
+      maxOrbs: 8,
       absorbFlashDecay: 3.4,
     }),
     enemies: Object.freeze({
@@ -305,6 +306,11 @@
       shieldAngle: 0,
       storedEnergy: 0,
       maxEnergy: CONFIG.player.maxEnergy,
+      maxOrbs: CONFIG.player.maxOrbs,
+      energyOrbs: [],
+      orbOrbitAngle: 0,
+      energyIntensity: 0,
+      sparkTimer: 0,
       absorbedCount: 0,
       hasAbsorbed: false,
       absorbFlash: 0,
@@ -743,6 +749,11 @@
       player.shieldAngle = 0;
       player.storedEnergy = 0;
       player.maxEnergy = CONFIG.player.maxEnergy;
+      player.maxOrbs = CONFIG.player.maxOrbs;
+      player.energyOrbs = [];
+      player.orbOrbitAngle = 0;
+      player.energyIntensity = 0;
+      player.sparkTimer = 0;
       player.absorbedCount = 0;
       player.hasAbsorbed = false;
       player.absorbFlash = 0;
@@ -773,15 +784,74 @@
     },
 
     /**
+     * EnergyStorage helper: tracks absorbed projectiles, orbiting glowing orbs,
+     * maximum storage capacity, and normalized visual intensity (0..1).
+     */
+    addStoredEnergy(state, projectile) {
+      const { player } = state;
+      const value = projectile.energyValue || 10;
+      const prevEnergy = player.storedEnergy;
+      const nextEnergy = Math.min(player.maxEnergy, prevEnergy + value);
+      const gained = nextEnergy - prevEnergy;
+      player.storedEnergy = nextEnergy;
+
+      if (player.energyOrbs.length < player.maxOrbs) {
+        player.energyOrbs.push({
+          style: projectile.style || 'bolt',
+          accent: projectile.accent || '#38bdf8',
+          accentRgb: projectile.accentRgb || '56, 189, 248',
+          value,
+          spawnBlend: 0,
+          bobPhase: Math.random() * Math.PI * 2,
+        });
+      } else if (player.energyOrbs.length > 0) {
+        // At orb slot capacity, refresh the oldest orb with the newest absorbed color & pulse.
+        const recycled = player.energyOrbs.shift();
+        recycled.style = projectile.style || recycled.style;
+        recycled.accent = projectile.accent || recycled.accent;
+        recycled.accentRgb = projectile.accentRgb || recycled.accentRgb;
+        recycled.value = value;
+        recycled.spawnBlend = 0.25;
+        player.energyOrbs.push(recycled);
+      }
+
+      player.absorbedCount += 1;
+      player.energyIntensity = this.computeEnergyIntensity(player);
+      return {
+        gained,
+        storedEnergy: player.storedEnergy,
+        maxEnergy: player.maxEnergy,
+        orbCount: player.energyOrbs.length,
+        maxOrbs: player.maxOrbs,
+        isFull: player.storedEnergy >= player.maxEnergy || player.energyOrbs.length >= player.maxOrbs,
+      };
+    },
+
+    computeEnergyIntensity(player) {
+      const energyRatio = player.maxEnergy > 0 ? player.storedEnergy / player.maxEnergy : 0;
+      const orbRatio = player.maxOrbs > 0 ? player.energyOrbs.length / player.maxOrbs : 0;
+      return Math.min(1, Math.max(energyRatio, orbRatio * 0.92));
+    },
+
+    consumeStoredEnergy(player, amount) {
+      const spend = Math.max(0, Math.min(player.storedEnergy, amount));
+      player.storedEnergy -= spend;
+      const targetOrbs = Math.ceil((player.storedEnergy / player.maxEnergy) * player.maxOrbs);
+      while (player.energyOrbs.length > targetOrbs) {
+        player.energyOrbs.pop();
+      }
+      player.energyIntensity = this.computeEnergyIntensity(player);
+      return spend;
+    },
+
+    /**
      * Absorbs an incoming energy projectile while the shield is active,
-     * increments stored energy, and triggers clear absorption VFX.
+     * increments stored energy, adds a glowing orbiting orb, and triggers absorption VFX.
      */
     absorbProjectile(state, projectile, impactX, impactY) {
       const { player } = state;
-      const gain = projectile.energyValue || 10;
+      const result = this.addStoredEnergy(state, projectile);
 
-      player.storedEnergy = Math.min(player.maxEnergy, player.storedEnergy + gain);
-      player.absorbedCount += 1;
       player.hasAbsorbed = true;
       player.absorbFlash = 1;
       player.absorbAngle = Math.atan2(impactY - player.y, impactX - player.x);
@@ -795,7 +865,7 @@
         player.x,
         player.y,
         projectile.accentRgb,
-        gain
+        result.isFull && result.gained === 0 ? 'MAX' : result.gained
       );
     },
 
@@ -829,6 +899,40 @@
       player.hitFlash = Math.max(0, player.hitFlash - 4.8 * dt);
       player.absorbFlash = Math.max(0, player.absorbFlash - CONFIG.player.absorbFlashDecay * dt);
       player.energyPulse = Math.max(0, player.energyPulse - 3.6 * dt);
+
+      // Update stored energy orb orbit, smooth materialization, and intensity-driven charge sparks.
+      player.energyIntensity = this.computeEnergyIntensity(player);
+      const intensity = player.energyIntensity;
+      if (!state.reducedMotion) {
+        const orbitSpeed = 1.35 + intensity * 1.95 + (player.shieldActive ? 0.55 : 0);
+        player.orbOrbitAngle = (player.orbOrbitAngle + orbitSpeed * dt) % (Math.PI * 2);
+      }
+      for (let i = 0; i < player.energyOrbs.length; i += 1) {
+        const orb = player.energyOrbs[i];
+        orb.spawnBlend = Math.min(1, orb.spawnBlend + dt * 5.5);
+      }
+      if (!state.reducedMotion && intensity >= 0.55) {
+        player.sparkTimer -= dt;
+        const interval = 0.24 - intensity * 0.16;
+        if (player.sparkTimer <= 0) {
+          player.sparkTimer = Math.max(0.06, interval);
+          const angle = Math.random() * Math.PI * 2;
+          const dist = player.radius * (0.75 + Math.random() * 0.55);
+          const sparkRgb = intensity >= 0.99 ? '253, 224, 71' : '45, 212, 191';
+          VfxSystem.spawnBurst(
+            state,
+            player.x + Math.cos(angle) * dist,
+            player.y + Math.sin(angle) * dist,
+            sparkRgb,
+            1,
+            30,
+            78,
+            -Math.PI * 0.5,
+            1.4,
+            0.34
+          );
+        }
+      }
 
       const move = input.getMoveVector();
       const {
@@ -938,6 +1042,74 @@
       ctx.restore();
     },
 
+    drawEnergyOrbs(ctx, player, intensity, accentRgb) {
+      const orbs = player.energyOrbs;
+      if (!orbs.length) return;
+
+      const isFull = player.storedEnergy >= player.maxEnergy || orbs.length >= player.maxOrbs;
+      const baseOrbitR = player.radius + 17 + player.shieldBlend * 11 + intensity * 4;
+      const count = orbs.length;
+      const step = (Math.PI * 2) / count;
+      const trailArc = 0.22 + intensity * 0.36;
+
+      ctx.save();
+      ctx.translate(player.x, player.y);
+
+      // Subtle glowing filament ring connecting stored orbs once energy builds past 50%.
+      if (intensity >= 0.5 && count >= 2) {
+        ctx.strokeStyle = isFull
+          ? `rgba(253, 224, 71, ${(0.24 + intensity * 0.2).toFixed(3)})`
+          : `rgba(45, 212, 191, ${(0.12 + intensity * 0.22).toFixed(3)})`;
+        ctx.lineWidth = isFull ? 1.8 : 1.1;
+        ctx.beginPath();
+        ctx.arc(0, 0, baseOrbitR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      for (let i = 0; i < count; i += 1) {
+        const orb = orbs[i];
+        const angle = player.orbOrbitAngle + i * step;
+        const bob = Math.sin(player.animTime * 4 + orb.bobPhase) * (1.8 + intensity * 1.4);
+        const orbitR = baseOrbitR + bob;
+        const ox = Math.cos(angle) * orbitR;
+        const oy = Math.sin(angle) * orbitR;
+        const orbScale = 0.3 + 0.7 * orb.spawnBlend;
+        const coreR = (3.4 + intensity * 1.5 + (orb.style === 'orb' ? 0.8 : 0)) * orbScale;
+
+        // Luminous trailing arc behind each orbiting orb.
+        ctx.beginPath();
+        ctx.arc(0, 0, orbitR, angle - trailArc, angle);
+        ctx.strokeStyle = `rgba(${orb.accentRgb}, ${((0.28 + intensity * 0.34) * orb.spawnBlend).toFixed(3)})`;
+        ctx.lineWidth = coreR * 0.95;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        // Outer neon aura bloom scaled by stored energy intensity.
+        const bloomR = coreR * (2.6 + intensity * 1.25);
+        const bloom = ctx.createRadialGradient(ox, oy, 0.5, ox, oy, bloomR);
+        bloom.addColorStop(0, `rgba(${orb.accentRgb}, ${(0.88 * orb.spawnBlend).toFixed(3)})`);
+        bloom.addColorStop(0.5, `rgba(${isFull ? '253, 224, 71' : accentRgb}, ${((0.22 + intensity * 0.24) * orb.spawnBlend).toFixed(3)})`);
+        bloom.addColorStop(1, `rgba(${orb.accentRgb}, 0)`);
+        ctx.fillStyle = bloom;
+        ctx.beginPath();
+        ctx.arc(ox, oy, bloomR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Colored outer shell + white-hot energy core.
+        ctx.fillStyle = isFull ? '#fde047' : orb.accent;
+        ctx.beginPath();
+        ctx.arc(ox, oy, coreR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(ox, oy, coreR * 0.48, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    },
+
     render(ctx, state) {
       if (state.view !== 'arena') return;
 
@@ -947,10 +1119,29 @@
       const r = player.radius;
       const s = r / 24; // Normalized visual scale anchored to collision radius.
       const t = player.animTime;
-      const pulse = 0.5 + 0.5 * Math.sin(t * 3.8);
+      const intensity = player.energyIntensity;
+      const isFull = player.storedEnergy >= player.maxEnergy || player.energyOrbs.length >= player.maxOrbs;
+      const pulse = 0.5 + 0.5 * Math.sin(t * (3.8 + intensity * 3.2));
       const hoverY = player.bobOffset * (1 - player.thrust * 0.55);
 
       this.drawWallContact(ctx, player, accentRgb);
+
+      // Escalating ambient energy aura around the player as stored energy grows.
+      if (intensity > 0.02) {
+        ctx.save();
+        ctx.translate(player.x, player.y);
+        const auraR = r * (1.55 + intensity * 0.95 + pulse * 0.14 * intensity);
+        const auraRgb = isFull ? '253, 224, 71' : '45, 212, 191';
+        const aura = ctx.createRadialGradient(0, 0, r * 0.35, 0, 0, auraR);
+        aura.addColorStop(0, `rgba(${auraRgb}, ${(0.08 + intensity * 0.22).toFixed(3)})`);
+        aura.addColorStop(0.55, `rgba(${accentRgb}, ${(0.05 + intensity * 0.16).toFixed(3)})`);
+        aura.addColorStop(1, `rgba(${auraRgb}, 0)`);
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
 
       // Grounded energy shadow & subtle hover base ring beneath the robot.
       ctx.save();
@@ -1236,6 +1427,9 @@
 
         ctx.restore();
       }
+
+      // Stored glowing energy orbs orbiting around the player.
+      this.drawEnergyOrbs(ctx, player, intensity, accentRgb);
 
       // Subtle compact curved stored-energy arc beneath the player when charged or shielding.
       if (player.storedEnergy > 0 || player.shieldBlend > 0.05) {
@@ -1984,7 +2178,8 @@
 
       // Outer sparkle scatter right on the shield surface.
       this.spawnBurst(state, impactX, impactY, rgb, 6, 45, 135, 0, Math.PI * 2, 0.28);
-      this.spawnText(state, impactX, impactY - 12, `+${energyGain} EN`, '#5eead4');
+      const label = energyGain === 'MAX' ? 'MAX CAP' : `+${energyGain} EN`;
+      this.spawnText(state, impactX, impactY - 12, label, energyGain === 'MAX' ? '#fde047' : '#5eead4');
     },
 
     addShake(state, amount) {
@@ -2480,7 +2675,9 @@
       const isCompact = width <= compactBreakpoint;
       const padX = Math.max(minPaddingX, Math.round(width * (isCompact ? 0.032 : 0.04)));
       const padBottom = Math.max(minPaddingY, Math.round(height * (isCompact ? 0.03 : 0.042)));
-      const padTop = Math.max(headerReserveTop, Math.round(height * 0.095));
+      const padTop = isCompact
+        ? Math.max(108, Math.round(height * 0.13))
+        : Math.max(headerReserveTop + 26, Math.round(height * 0.115));
 
       const arenaWidth = Math.max(200, width - padX * 2);
       const arenaHeight = Math.max(200, height - padTop - padBottom);
@@ -2952,45 +3149,7 @@
       ctx.textAlign = 'left';
       ctx.fillText(dimsLabel, x + 18, y + height - 12);
 
-      // Compact live Energy gauge along the top-left inner edge of the arena.
       const { player } = state;
-      const energyRatio = player.maxEnergy > 0 ? Math.min(1, player.storedEnergy / player.maxEnergy) : 0;
-      const barW = Math.min(168, Math.max(108, width * 0.2));
-      const barH = 7;
-      const barX = x + 18;
-      const barY = y + 20;
-
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'bottom';
-      ctx.fillStyle = player.shieldActive ? '#5eead4' : 'rgba(226, 232, 240, 0.8)';
-      ctx.fillText(
-        `ENERGY ${Math.round(player.storedEnergy)}/${player.maxEnergy}${player.shieldActive ? ' · SHIELD' : ''}`,
-        barX,
-        barY - 4
-      );
-
-      ctx.fillStyle = 'rgba(4, 9, 20, 0.8)';
-      ctx.beginPath();
-      ctx.roundRect(barX - 1, barY - 1, barW + 2, barH + 2, 4);
-      ctx.fill();
-      ctx.strokeStyle = player.shieldActive ? 'rgba(45, 212, 191, 0.78)' : `rgba(${state.selectedLevel.accentRgb}, 0.36)`;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      if (energyRatio > 0) {
-        const fillGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
-        if (energyRatio >= 1) {
-          fillGrad.addColorStop(0, '#2dd4bf');
-          fillGrad.addColorStop(1, '#fde047');
-        } else {
-          fillGrad.addColorStop(0, '#38bdf8');
-          fillGrad.addColorStop(1, '#2dd4bf');
-        }
-        ctx.fillStyle = fillGrad;
-        ctx.beginPath();
-        ctx.roundRect(barX, barY, barW * energyRatio, barH, 3);
-        ctx.fill();
-      }
 
       if (width >= 480) {
         ctx.textAlign = 'center';
@@ -3004,7 +3163,7 @@
         }
       }
 
-      const loopLabel = `ABSORBED ${player.absorbedCount} · HOSTILES ${state.enemies.length} · HITS ${player.hitsTaken}`;
+      const loopLabel = `ORBS ${player.energyOrbs.length}/${player.maxOrbs} · HOSTILES ${state.enemies.length} · HITS ${player.hitsTaken}`;
       ctx.textAlign = 'right';
       ctx.textBaseline = 'bottom';
       ctx.fillStyle = CONFIG.palette.textMuted;
@@ -3096,6 +3255,13 @@
         arenaHeader: document.getElementById('arena-header'),
         arenaStatus: document.getElementById('arena-status'),
         menuSelectedLevel: document.getElementById('menu-selected-level'),
+        energyHud: document.getElementById('energy-hud'),
+        hudEnergyValue: document.getElementById('hud-energy-value'),
+        hudEnergyTrack: document.getElementById('hud-energy-track'),
+        hudEnergyFill: document.getElementById('hud-energy-fill'),
+        hudMaxBadge: document.getElementById('hud-max-badge'),
+        hudOrbSlots: document.getElementById('hud-orb-slots'),
+        hudAbsorbedCount: document.getElementById('hud-absorbed-count'),
         levelModal: document.getElementById('level-modal'),
         levelGrid: document.getElementById('level-grid'),
         modalSummary: document.getElementById('modal-selection-summary'),
@@ -3113,8 +3279,65 @@
 
     init() {
       this.renderLevelCards();
+      this.buildOrbSlots();
       this.applySelectedLevel(this.engine.state.selectedLevel);
+      this.syncEnergyHud(true);
       this.bindEvents();
+      this.lastHudKey = '';
+    }
+
+    buildOrbSlots() {
+      const container = this.elements.hudOrbSlots;
+      if (!container) return;
+      container.innerHTML = '';
+      for (let i = 0; i < CONFIG.player.maxOrbs; i += 1) {
+        const slot = document.createElement('span');
+        slot.className = 'orb-slot';
+        container.appendChild(slot);
+      }
+    }
+
+    syncEnergyHud(force = false) {
+      const { player } = this.engine.state;
+      const isFull = player.storedEnergy >= player.maxEnergy || player.energyOrbs.length >= player.maxOrbs;
+      const colorsKey = player.energyOrbs.map((o) => o.accent).join(',');
+      const key = `${Math.round(player.storedEnergy)}|${player.absorbedCount}|${isFull}|${colorsKey}`;
+      if (!force && this.lastHudKey === key) return;
+      this.lastHudKey = key;
+
+      const pct = player.maxEnergy > 0 ? Math.min(100, (player.storedEnergy / player.maxEnergy) * 100) : 0;
+
+      if (this.elements.hudEnergyValue) {
+        this.elements.hudEnergyValue.textContent = `${Math.round(player.storedEnergy)} / ${player.maxEnergy}`;
+      }
+      if (this.elements.hudEnergyFill) {
+        this.elements.hudEnergyFill.style.width = `${pct.toFixed(1)}%`;
+      }
+      if (this.elements.hudEnergyTrack) {
+        this.elements.hudEnergyTrack.setAttribute('aria-valuenow', String(Math.round(player.storedEnergy)));
+      }
+      if (this.elements.hudAbsorbedCount) {
+        this.elements.hudAbsorbedCount.textContent = String(player.absorbedCount);
+      }
+      if (this.elements.hudMaxBadge) {
+        this.elements.hudMaxBadge.hidden = !isFull;
+      }
+      if (this.elements.energyHud) {
+        this.elements.energyHud.classList.toggle('is-charged', player.storedEnergy > 0 && !isFull);
+        this.elements.energyHud.classList.toggle('is-full', isFull);
+      }
+      if (this.elements.hudOrbSlots) {
+        const slots = this.elements.hudOrbSlots.querySelectorAll('.orb-slot');
+        slots.forEach((slot, idx) => {
+          const orb = player.energyOrbs[idx];
+          slot.classList.toggle('is-filled', Boolean(orb));
+          if (orb) {
+            slot.style.setProperty('--slot-color', isFull ? '#fde047' : orb.accent);
+          } else {
+            slot.style.removeProperty('--slot-color');
+          }
+        });
+      }
     }
 
     renderLevelCards() {
@@ -3231,6 +3454,7 @@
       VfxSystem.clear(this.engine.state);
       PlayerSystem.spawnAtBottomCenter(this.engine.state);
       EnemySystem.spawnWaveForLevel(this.engine.state);
+      this.syncEnergyHud(true);
       this.engine.input.setEnabled(true);
 
       this.elements.menuOverlay?.classList.remove('is-open');
@@ -3384,6 +3608,7 @@
       this.state.lastTimestamp = timestamp;
 
       Simulation.update(this.state, this.input, dt);
+      this.ui.syncEnergyHud();
       this.renderer.render(this.ctx, this.state);
 
       this.state.frameId = window.requestAnimationFrame(this.handleFrame);
@@ -3450,10 +3675,14 @@
         spawn: (options) => ProjectileSystem.spawn(engine.state, options),
       }),
       player: Object.freeze({
-        getState: () => ({ ...engine.state.player }),
+        getState: () => ({
+          ...engine.state.player,
+          energyOrbs: engine.state.player.energyOrbs.map((o) => ({ ...o })),
+        }),
         setShield: (active) => {
           engine.input.keys.shield = Boolean(active);
         },
+        consumeEnergy: (amount) => PlayerSystem.consumeStoredEnergy(engine.state.player, amount),
       }),
       setDebugHitbox(enabled) {
         engine.state.player.debugHitbox = Boolean(enabled);

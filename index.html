@@ -30,6 +30,23 @@
         <span class="title-mark" aria-hidden="true"></span>
         <span class="header-title">Projectile Absorb</span>
       </div>
+
+      <!-- Energy Storage HUD -->
+      <div class="energy-hud" id="energy-hud" aria-label="Stored Energy HUD">
+        <div class="energy-hud-top">
+          <span class="energy-hud-label">Energy</span>
+          <span class="energy-hud-count" id="hud-energy-value">0 / 100</span>
+          <span class="energy-max-badge" id="hud-max-badge" hidden>MAX</span>
+        </div>
+        <div class="energy-bar-track" role="progressbar" aria-label="Stored energy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="hud-energy-track">
+          <div class="energy-bar-fill" id="hud-energy-fill"></div>
+        </div>
+        <div class="energy-hud-meta">
+          <div class="orb-slots" id="hud-orb-slots" aria-label="Stored energy orbs"></div>
+          <span class="absorbed-counter">ABS <strong id="hud-absorbed-count">0</strong></span>
+        </div>
+      </div>
+
       <div class="header-actions">
         <div class="status-pill" aria-live="polite">
           <span class="status-dot" aria-hidden="true"></span>
