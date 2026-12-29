@@ -30,19 +30,23 @@
       id: 2,
       code: '02',
       name: 'Shifting Arena',
-      difficulty: 'Challenging',
-      rating: 2,
-      timeLimit: 90,
+      difficulty: 'Hard',
+      rating: 3,
+      timeLimit: 105,
       shiftingArena: true,
+      aggressive: true,
+      multiPatterns: true,
+      playerMaxEnergy: 60,
+      playerMaxOrbs: 4,
       enemyHpMult: 1.0,
-      enemySpeedMult: 1.12,
-      fireCooldownMult: 0.78,
-      projectileSpeedMult: 1.28,
-      projectileDamageMult: 1.05,
-      absorbObjective: 4,
+      enemySpeedMult: 1.22,
+      fireCooldownMult: 0.72,
+      projectileSpeedMult: 1.42,
+      projectileDamageMult: 1.1,
+      absorbObjective: 6,
       accent: '#2dd4bf',
       accentRgb: '45, 212, 191',
-      description: 'Moving platforms, shifting walls, dynamic obstacles, and faster enemy fire.',
+      description: 'Moving walls & platforms, 6 aggressive foes, multi-shot patterns, and 60 EN cap.',
     }),
     Object.freeze({
       id: 3,
@@ -186,7 +190,7 @@
    */
   const LEVEL_ENEMY_ROSTERS = Object.freeze({
     1: Object.freeze(['drone', 'drone']),
-    2: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'striker']),
+    2: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'striker', 'sentinel']),
     3: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'striker']),
     4: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'sentinel', 'striker']),
     5: Object.freeze(['drone', 'sentinel', 'striker', 'drone', 'sentinel', 'striker', 'striker']),
@@ -195,6 +199,19 @@
   const TRAINING_SPAWN_SLOTS = Object.freeze([
     Object.freeze({ rx: 0.3, ry: 0.22 }),
     Object.freeze({ rx: 0.7, ry: 0.22 }),
+  ]);
+
+  /**
+   * Complex pincer & flank formation slots for Level 2: Shifting Arena.
+   * Positions enemies across high-ground corners, behind shifting flank walls, and center anchor.
+   */
+  const SHIFTING_ARENA_SLOTS = Object.freeze([
+    Object.freeze({ rx: 0.14, ry: 0.22 }),
+    Object.freeze({ rx: 0.5, ry: 0.15 }),
+    Object.freeze({ rx: 0.86, ry: 0.22 }),
+    Object.freeze({ rx: 0.09, ry: 0.52 }),
+    Object.freeze({ rx: 0.91, ry: 0.52 }),
+    Object.freeze({ rx: 0.5, ry: 0.43 }),
   ]);
 
   /**
@@ -971,8 +988,8 @@
       player.shieldBlend = 0;
       player.shieldAngle = 0;
       player.storedEnergy = 0;
-      player.maxEnergy = CONFIG.player.maxEnergy;
-      player.maxOrbs = CONFIG.player.maxOrbs;
+      player.maxEnergy = state.selectedLevel.playerMaxEnergy || CONFIG.player.maxEnergy;
+      player.maxOrbs = state.selectedLevel.playerMaxOrbs || CONFIG.player.maxOrbs;
       player.energyOrbs = [];
       player.orbOrbitAngle = 0;
       player.energyIntensity = 0;
@@ -1935,7 +1952,11 @@
     createEnemy(state, typeId, slotIndex) {
       const type = ENEMY_TYPES[typeId] || ENEMY_TYPES.drone;
       const { arena, player, selectedLevel } = state;
-      const slots = selectedLevel.tutorial ? TRAINING_SPAWN_SLOTS : ENEMY_SPAWN_SLOTS;
+      const slots = selectedLevel.tutorial
+        ? TRAINING_SPAWN_SLOTS
+        : selectedLevel.shiftingArena
+        ? SHIFTING_ARENA_SLOTS
+        : ENEMY_SPAWN_SLOTS;
       const slot = slots[slotIndex % slots.length];
       const maxHp = this.computeScaledHp(type.baseHp, selectedLevel);
       const radius = this.computeRadius(type, arena);
@@ -1958,13 +1979,15 @@
         hp: maxHp,
         maxHp,
         orbitDir: slotIndex % 2 === 0 ? 1 : -1,
+        orbitFlipTimer: 3.4 + (slotIndex % 3) * 0.85,
+        shotCount: slotIndex,
         animTime: slotIndex * 1.15,
         aiTimer: (slotIndex * 0.9) % CONFIG.enemies.dashCycleDuration,
         aiState: 'position',
         spawnProgress: 0,
         hitFlash: 0,
         fireCooldown: this.computeFireCooldown(type.fireCooldown, selectedLevel),
-        fireTimer: selectedLevel.tutorial ? 0.65 + slotIndex * 1.05 : 0.7 + slotIndex * 0.45,
+        fireTimer: selectedLevel.tutorial ? 0.65 + slotIndex * 1.05 : 0.65 + slotIndex * 0.42,
         muzzleCharge: 0,
         dashDirX: 0,
         dashDirY: 0,
@@ -2093,7 +2116,7 @@
       return { id: enemyId, hp: enemy.hp, defeated: false, scoreAwarded: 0 };
     },
 
-    computeAiDesiredVelocity(enemy, type, player, dt) {
+    computeAiDesiredVelocity(enemy, type, player, dt, aggressive = false) {
       const dx = player.x - enemy.x;
       const dy = player.y - enemy.y;
       const dist = Math.hypot(dx, dy) || 1;
@@ -2101,35 +2124,46 @@
       const dirY = dy / dist;
       const perpX = -dirY * enemy.orbitDir;
       const perpY = dirX * enemy.orbitDir;
+      const rangeScale = aggressive ? 0.82 : 1;
+      const prefRange = type.preferredRange * rangeScale;
+
+      if (aggressive) {
+        enemy.orbitFlipTimer -= dt;
+        if (enemy.orbitFlipTimer <= 0) {
+          enemy.orbitDir *= -1;
+          enemy.orbitFlipTimer = 3.2 + Math.random() * 1.8;
+        }
+      }
 
       if (enemy.ai === 'orbit') {
         // Drone: closes into preferred orbit band, then weaves and circles the player.
         let radial = 0;
-        if (dist > type.preferredRange + type.rangeBand) {
-          radial = 0.85;
-        } else if (dist < type.preferredRange - type.rangeBand) {
+        if (dist > prefRange + type.rangeBand) {
+          radial = aggressive ? 1.05 : 0.85;
+        } else if (dist < prefRange - type.rangeBand) {
           radial = -0.75;
         } else {
-          radial = Math.sin(enemy.animTime * 1.6) * 0.25;
+          radial = Math.sin(enemy.animTime * (aggressive ? 2.1 : 1.6)) * 0.3;
         }
 
-        const dirLen = Math.hypot(dirX * radial + perpX * 0.9, dirY * radial + perpY * 0.9) || 1;
+        const strafeWeight = aggressive ? 1.05 : 0.9;
+        const dirLen = Math.hypot(dirX * radial + perpX * strafeWeight, dirY * radial + perpY * strafeWeight) || 1;
         enemy.aiState = 'orbit';
         return {
-          vx: ((dirX * radial + perpX * 0.9) / dirLen) * type.speed,
-          vy: ((dirY * radial + perpY * 0.9) / dirLen) * type.speed,
+          vx: ((dirX * radial + perpX * strafeWeight) / dirLen) * type.speed,
+          vy: ((dirY * radial + perpY * strafeWeight) / dirLen) * type.speed,
         };
       }
 
       if (enemy.ai === 'advance') {
         // Sentinel: steady armored pursuit up to its standoff buffer, with subtle lateral drift.
         let radial = 0;
-        if (dist > type.preferredRange + type.rangeBand) {
-          radial = 1;
-        } else if (dist < type.preferredRange - 12) {
+        if (dist > prefRange + type.rangeBand) {
+          radial = aggressive ? 1.15 : 1;
+        } else if (dist < prefRange - 12) {
           radial = -0.5;
         }
-        const sway = Math.sin(enemy.animTime * 1.1) * 0.3;
+        const sway = Math.sin(enemy.animTime * (aggressive ? 1.45 : 1.1)) * (aggressive ? 0.45 : 0.3);
         enemy.aiState = radial > 0 ? 'advance' : 'hold';
         return {
           vx: (dirX * radial + perpX * sway) * type.speed,
@@ -2139,16 +2173,16 @@
 
       // Striker: cycles between lateral strafing, brief dash telegraph, and forward lunge.
       const { dashCycleDuration, dashWindupStart, dashStart, dashEnd } = CONFIG.enemies;
-      enemy.aiTimer = (enemy.aiTimer + dt) % dashCycleDuration;
+      enemy.aiTimer = (enemy.aiTimer + dt * (aggressive ? 1.2 : 1)) % dashCycleDuration;
 
       if (enemy.aiTimer < dashWindupStart) {
         enemy.aiState = 'strafe';
         let radial = 0;
-        if (dist > type.preferredRange + type.rangeBand) radial = 0.72;
-        else if (dist < type.preferredRange - type.rangeBand) radial = -0.68;
+        if (dist > prefRange + type.rangeBand) radial = aggressive ? 0.92 : 0.72;
+        else if (dist < prefRange - type.rangeBand) radial = -0.68;
 
-        const blendX = dirX * radial + perpX * 0.85;
-        const blendY = dirY * radial + perpY * 0.85;
+        const blendX = dirX * radial + perpX * (aggressive ? 1.0 : 0.85);
+        const blendY = dirY * radial + perpY * (aggressive ? 1.0 : 0.85);
         const mag = Math.hypot(blendX, blendY) || 1;
         return {
           vx: (blendX / mag) * type.speed,
@@ -2220,7 +2254,13 @@
         }
 
         const speedMult = state.selectedLevel.enemySpeedMult || 1;
-        const desired = this.computeAiDesiredVelocity(enemy, type, player, dt);
+        const desired = this.computeAiDesiredVelocity(
+          enemy,
+          type,
+          player,
+          dt,
+          Boolean(state.selectedLevel.aggressive)
+        );
         const targetVx = desired.vx * speedMult;
         const targetVy = desired.vy * speedMult;
         const blend = 1 - Math.exp(-(type.accel / type.speed) * dt);
@@ -3019,9 +3059,12 @@
 
       VfxSystem.muzzleFlash(state, muzzleX, muzzleY, baseAngle, type.accentRgb);
 
-      if (type.id === 'sentinel' && type.projectileSpread > 0) {
-        // Sentinel fires twin heavy energy orbs angled symmetrically toward the player.
-        const offsets = [-type.projectileSpread * 0.5, type.projectileSpread * 0.5];
+      // Increment enemy shot counter to cycle through varied attack patterns on harder levels.
+      const patternIndex = enemy.shotCount || 0;
+      enemy.shotCount = patternIndex + 1;
+      const useMultiPatterns = Boolean(selectedLevel.multiPatterns);
+
+      const spawnVolley = (offsets, speedFactor = 1, bounces = type.projectileBounces) => {
         for (let i = 0; i < offsets.length; i += 1) {
           this.spawn(state, {
             ownerId: enemy.id,
@@ -3029,32 +3072,44 @@
             x: muzzleX,
             y: muzzleY,
             angle: baseAngle + offsets[i],
-            speed,
-            radius: type.projectileRadius,
+            speed: speed * speedFactor,
+            radius: selectedLevel.tutorial ? type.projectileRadius + 2 : type.projectileRadius,
             accent: type.accent,
             accentRgb: type.accentRgb,
-            bouncesLeft: type.projectileBounces,
+            bouncesLeft: bounces,
             energyValue,
             damage,
           });
         }
+      };
+
+      if (type.id === 'sentinel') {
+        if (useMultiPatterns && patternIndex % 2 === 1) {
+          // Sentinel Pattern B: 3-orb crescent fan with ricochet.
+          spawnVolley([-0.34, 0, 0.34], 1.0, type.projectileBounces);
+        } else if (type.projectileSpread > 0) {
+          // Sentinel Pattern A: twin angled heavy plasma orbs.
+          spawnVolley([-type.projectileSpread * 0.5, type.projectileSpread * 0.5], 1.0, type.projectileBounces);
+        } else {
+          spawnVolley([0]);
+        }
         return;
       }
 
-      this.spawn(state, {
-        ownerId: enemy.id,
-        style: type.projectileStyle,
-        x: muzzleX,
-        y: muzzleY,
-        angle: baseAngle,
-        speed,
-        radius: selectedLevel.tutorial ? type.projectileRadius + 2 : type.projectileRadius,
-        accent: type.accent,
-        accentRgb: type.accentRgb,
-        bouncesLeft: type.projectileBounces,
-        energyValue,
-        damage,
-      });
+      if (type.id === 'drone' && useMultiPatterns && patternIndex % 2 === 1) {
+        // Drone Pattern B: twin diagonal spread volley.
+        spawnVolley([-0.16, 0.16], 0.96, type.projectileBounces);
+        return;
+      }
+
+      if (type.id === 'striker' && useMultiPatterns && patternIndex % 2 === 1) {
+        // Striker Pattern B: tight dual-lance pincer burst.
+        spawnVolley([-0.085, 0.085], 1.04, type.projectileBounces);
+        return;
+      }
+
+      // Default aimed shot pattern.
+      spawnVolley([0]);
     },
 
     syncToResize(state, prevArena) {
@@ -4787,8 +4842,9 @@
     buildOrbSlots() {
       const container = this.elements.hudOrbSlots;
       if (!container) return;
+      const maxOrbs = this.engine.state.player.maxOrbs || CONFIG.player.maxOrbs;
       container.innerHTML = '';
-      for (let i = 0; i < CONFIG.player.maxOrbs; i += 1) {
+      for (let i = 0; i < maxOrbs; i += 1) {
         const slot = document.createElement('span');
         slot.className = 'orb-slot';
         container.appendChild(slot);
@@ -4799,7 +4855,7 @@
       const { player } = this.engine.state;
       const isFull = player.storedEnergy >= player.maxEnergy || player.energyOrbs.length >= player.maxOrbs;
       const colorsKey = player.energyOrbs.map((o) => o.accent).join(',');
-      const key = `${Math.round(player.storedEnergy)}|${player.absorbedCount}|${isFull}|${colorsKey}`;
+      const key = `${Math.round(player.storedEnergy)}|${player.maxEnergy}|${player.maxOrbs}|${player.absorbedCount}|${isFull}|${colorsKey}`;
       if (!force && this.lastHudKey === key) return;
       this.lastHudKey = key;
 
@@ -4812,6 +4868,7 @@
         this.elements.hudEnergyFill.style.width = `${pct.toFixed(1)}%`;
       }
       if (this.elements.hudEnergyTrack) {
+        this.elements.hudEnergyTrack.setAttribute('aria-valuemax', String(player.maxEnergy));
         this.elements.hudEnergyTrack.setAttribute('aria-valuenow', String(Math.round(player.storedEnergy)));
       }
       if (this.elements.hudAbsorbedCount) {
@@ -4970,6 +5027,7 @@
       PlayerSystem.spawnAtBottomCenter(this.engine.state);
       EnemySystem.spawnWaveForLevel(this.engine.state);
       this.engine.state.levelTargetCount = this.engine.state.enemies.length;
+      this.buildOrbSlots();
       this.syncCombatHud(true);
       this.engine.input.setEnabled(true);
 
