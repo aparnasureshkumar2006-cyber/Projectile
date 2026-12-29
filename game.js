@@ -85,6 +85,7 @@
       projectileSpread: 0,
       muzzleOffset: 19,
       leadFactor: 0.18,
+      energyValue: 10,
     }),
     sentinel: Object.freeze({
       id: 'sentinel',
@@ -109,6 +110,7 @@
       projectileSpread: 0.24,
       muzzleOffset: 23,
       leadFactor: 0.1,
+      energyValue: 20,
     }),
     striker: Object.freeze({
       id: 'striker',
@@ -134,6 +136,7 @@
       projectileSpread: 0,
       muzzleOffset: 22,
       leadFactor: 0.32,
+      energyValue: 15,
     }),
   });
 
@@ -200,6 +203,11 @@
       visorScanSpeed: 2.1,
       coreRotateSpeed: 1.15,
       contactGlowDecay: 4.5,
+      shieldPadding: 20,
+      shieldMoveScale: 0.8,
+      shieldFadeSpeed: 12,
+      maxEnergy: 100,
+      absorbFlashDecay: 3.4,
     }),
     enemies: Object.freeze({
       hpScalePerLevel: 0.15,
@@ -291,6 +299,18 @@
       hasMoved: false,
       hitFlash: 0,
       hitsTaken: 0,
+      shieldActive: false,
+      shieldBlend: 0,
+      shieldRadius: CONFIG.player.radius + CONFIG.player.shieldPadding,
+      shieldAngle: 0,
+      storedEnergy: 0,
+      maxEnergy: CONFIG.player.maxEnergy,
+      absorbedCount: 0,
+      hasAbsorbed: false,
+      absorbFlash: 0,
+      absorbAngle: 0,
+      absorbRgb: '56, 189, 248',
+      energyPulse: 0,
       contact: {
         active: false,
         alpha: 0,
@@ -330,6 +350,7 @@
       vfx: {
         particles: [],
         rings: [],
+        texts: [],
         shakeIntensity: 0,
         shakeX: 0,
         shakeY: 0,
@@ -579,6 +600,7 @@
         down: false,
         left: false,
         right: false,
+        shield: false,
       };
       this.enabled = true;
 
@@ -607,6 +629,8 @@
         case 'KeyD':
         case 'ArrowRight':
           return 'right';
+        case 'Space':
+          return 'shield';
         default:
           break;
       }
@@ -616,6 +640,7 @@
       if (key === 's') return 'down';
       if (key === 'a') return 'left';
       if (key === 'd') return 'right';
+      if (event.key === ' ') return 'shield';
       return null;
     }
 
@@ -623,7 +648,7 @@
       const action = this.mapEventToAction(event);
       if (!action) return;
 
-      if (this.state.view === 'arena' && event.code.startsWith('Arrow')) {
+      if (this.state.view === 'arena' && (event.code.startsWith('Arrow') || event.code === 'Space')) {
         event.preventDefault();
       }
 
@@ -649,6 +674,11 @@
       this.keys.down = false;
       this.keys.left = false;
       this.keys.right = false;
+      this.keys.shield = false;
+    }
+
+    isShieldHeld() {
+      return this.enabled && this.state.view === 'arena' && this.keys.shield;
     }
 
     /**
@@ -694,6 +724,7 @@
     spawnAtBottomCenter(state) {
       const { arena, player } = state;
       player.radius = this.computeRadius(arena);
+      player.shieldRadius = player.radius + CONFIG.player.shieldPadding;
       const bounds = Geometry.getPlayableBounds(arena);
 
       player.x = arena.centerX;
@@ -707,6 +738,15 @@
       player.hasMoved = false;
       player.hitFlash = 0;
       player.hitsTaken = 0;
+      player.shieldActive = false;
+      player.shieldBlend = 0;
+      player.shieldAngle = 0;
+      player.storedEnergy = 0;
+      player.maxEnergy = CONFIG.player.maxEnergy;
+      player.absorbedCount = 0;
+      player.hasAbsorbed = false;
+      player.absorbFlash = 0;
+      player.energyPulse = 0;
       player.contact.active = false;
       player.contact.alpha = 0;
       player.contact.walls = [];
@@ -717,6 +757,7 @@
     syncToResize(state, prevArena) {
       const { arena, player } = state;
       player.radius = this.computeRadius(arena);
+      player.shieldRadius = player.radius + CONFIG.player.shieldPadding;
 
       if (!prevArena || prevArena.width <= 0 || prevArena.height <= 0 || !player.hasMoved) {
         this.spawnAtBottomCenter(state);
@@ -729,6 +770,33 @@
       player.y = arena.y + Math.min(Math.max(relY, 0), 1) * arena.height;
 
       Collision.resolveCircleArena(player, arena);
+    },
+
+    /**
+     * Absorbs an incoming energy projectile while the shield is active,
+     * increments stored energy, and triggers clear absorption VFX.
+     */
+    absorbProjectile(state, projectile, impactX, impactY) {
+      const { player } = state;
+      const gain = projectile.energyValue || 10;
+
+      player.storedEnergy = Math.min(player.maxEnergy, player.storedEnergy + gain);
+      player.absorbedCount += 1;
+      player.hasAbsorbed = true;
+      player.absorbFlash = 1;
+      player.absorbAngle = Math.atan2(impactY - player.y, impactX - player.x);
+      player.absorbRgb = projectile.accentRgb || state.selectedLevel.accentRgb;
+      player.energyPulse = 1;
+
+      VfxSystem.projectileAbsorbed(
+        state,
+        impactX,
+        impactY,
+        player.x,
+        player.y,
+        projectile.accentRgb,
+        gain
+      );
     },
 
     update(state, input, dt) {
@@ -746,7 +814,21 @@
         player.bobOffset = 0;
       }
 
+      // Update active energy shield state (only absorbs while held active).
+      player.shieldActive = input.isShieldHeld();
+      const targetBlend = player.shieldActive ? 1 : 0;
+      const shieldLerp = 1 - Math.exp(-CONFIG.player.shieldFadeSpeed * dt);
+      player.shieldBlend += (targetBlend - player.shieldBlend) * shieldLerp;
+      if (Math.abs(player.shieldBlend - targetBlend) < 0.005) {
+        player.shieldBlend = targetBlend;
+      }
+      if (!state.reducedMotion && player.shieldBlend > 0.01) {
+        player.shieldAngle += dt * (player.shieldActive ? 1.85 : 0.7);
+      }
+
       player.hitFlash = Math.max(0, player.hitFlash - 4.8 * dt);
+      player.absorbFlash = Math.max(0, player.absorbFlash - CONFIG.player.absorbFlashDecay * dt);
+      player.energyPulse = Math.max(0, player.energyPulse - 3.6 * dt);
 
       const move = input.getMoveVector();
       const {
@@ -757,7 +839,9 @@
         maxTiltRad,
         tiltSmoothing,
         contactGlowDecay,
+        shieldMoveScale,
       } = CONFIG.player;
+      const effectiveMaxSpeed = player.shieldActive ? maxSpeed * shieldMoveScale : maxSpeed;
 
       if (move.active) {
         player.hasMoved = true;
@@ -773,8 +857,8 @@
 
         // Clamp combined speed magnitude so diagonal speed never exceeds maxSpeed.
         const speed = Math.hypot(player.vx, player.vy);
-        if (speed > maxSpeed) {
-          const scale = maxSpeed / speed;
+        if (speed > effectiveMaxSpeed) {
+          const scale = effectiveMaxSpeed / speed;
           player.vx *= scale;
           player.vy *= scale;
         }
@@ -1034,28 +1118,33 @@
       ctx.fillRect(-10, -14, 20, 10);
       ctx.restore();
 
-      // Central absorption core reactor (chest emblem).
+      // Central absorption core reactor (chest emblem intensifies with stored energy).
+      const energyRatio = player.maxEnergy > 0 ? player.storedEnergy / player.maxEnergy : 0;
       ctx.save();
       ctx.translate(0, 2.5);
 
-      const coreGlow = ctx.createRadialGradient(0, 0, 1, 0, 0, 9.5);
-      coreGlow.addColorStop(0, 'rgba(240, 249, 255, 0.95)');
-      coreGlow.addColorStop(0.42, `rgba(${accentRgb}, ${(0.72 + pulse * 0.25).toFixed(3)})`);
+      const coreRadius = 9.5 + energyRatio * 3.8 + player.energyPulse * 4.2;
+      const coreGlow = ctx.createRadialGradient(0, 0, 1, 0, 0, coreRadius);
+      coreGlow.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+      coreGlow.addColorStop(
+        0.42,
+        `rgba(${player.energyPulse > 0.15 ? player.absorbRgb : accentRgb}, ${(0.72 + pulse * 0.2 + energyRatio * 0.15).toFixed(3)})`
+      );
       coreGlow.addColorStop(1, `rgba(${accentRgb}, 0)`);
       ctx.fillStyle = coreGlow;
       ctx.beginPath();
-      ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
+      ctx.arc(0, 0, coreRadius, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.strokeStyle = `rgba(224, 242, 254, ${(0.65 + pulse * 0.3).toFixed(3)})`;
-      ctx.lineWidth = 1.3;
+      ctx.lineWidth = 1.3 + player.energyPulse * 0.8;
       ctx.beginPath();
-      ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+      ctx.arc(0, 0, 5.2 + player.energyPulse * 1.4, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.fillStyle = '#f8fafc';
       ctx.beginPath();
-      ctx.arc(0, 0, 2.4 + pulse * 0.45, 0, Math.PI * 2);
+      ctx.arc(0, 0, 2.4 + pulse * 0.45 + energyRatio * 0.8, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
@@ -1077,6 +1166,104 @@
 
       ctx.restore();
 
+      // Glowing SPACE-activated Energy Absorption Shield dome.
+      if (player.shieldBlend > 0.01) {
+        const blend = player.shieldBlend;
+        const sr = player.shieldRadius * (0.78 + 0.22 * blend) + player.absorbFlash * 4.5;
+        const flashBoost = player.absorbFlash * 0.45;
+
+        ctx.save();
+        ctx.translate(player.x, player.y);
+
+        // Translucent glowing energy bubble fill.
+        const domeGrad = ctx.createRadialGradient(0, 0, sr * 0.2, 0, 0, sr * 1.12);
+        domeGrad.addColorStop(0, `rgba(${accentRgb}, ${(0.03 * blend).toFixed(3)})`);
+        domeGrad.addColorStop(0.68, `rgba(${accentRgb}, ${((0.12 + flashBoost * 0.28) * blend).toFixed(3)})`);
+        domeGrad.addColorStop(0.92, `rgba(45, 212, 191, ${((0.36 + flashBoost * 0.35) * blend).toFixed(3)})`);
+        domeGrad.addColorStop(1, `rgba(${accentRgb}, 0)`);
+        ctx.fillStyle = domeGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, sr * 1.12, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Outer neon shield rim.
+        ctx.strokeStyle = `rgba(186, 230, 253, ${((0.68 + flashBoost * 0.32) * blend).toFixed(3)})`;
+        ctx.lineWidth = 2.1 + player.absorbFlash * 2.1;
+        ctx.shadowColor = `rgba(${player.absorbFlash > 0.15 ? player.absorbRgb : accentRgb}, 0.9)`;
+        ctx.shadowBlur = 14 + player.absorbFlash * 14;
+        ctx.beginPath();
+        ctx.arc(0, 0, sr, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Rotating segmented containment lattice arcs.
+        ctx.shadowBlur = 6;
+        ctx.save();
+        ctx.rotate(player.shieldAngle);
+        ctx.strokeStyle = `rgba(45, 212, 191, ${(0.58 * blend).toFixed(3)})`;
+        ctx.lineWidth = 1.6;
+        for (let i = 0; i < 6; i += 1) {
+          const a0 = i * (Math.PI / 3) + 0.14;
+          ctx.beginPath();
+          ctx.arc(0, 0, sr - 4.5, a0, a0 + 0.56);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Directional impact flare right where a projectile was absorbed.
+        if (player.absorbFlash > 0.04) {
+          ctx.save();
+          ctx.rotate(player.absorbAngle);
+          ctx.strokeStyle = `rgba(255, 255, 255, ${(player.absorbFlash * 0.95).toFixed(3)})`;
+          ctx.lineWidth = 4.2 * player.absorbFlash;
+          ctx.shadowColor = `rgba(${player.absorbRgb}, 1)`;
+          ctx.shadowBlur = 18;
+          ctx.beginPath();
+          ctx.arc(0, 0, sr + 1.5, -0.58, 0.58);
+          ctx.stroke();
+
+          // Energy siphon tether pulling inward from the impact point to the robot's core.
+          const tether = ctx.createLinearGradient(sr, 0, 0, 0);
+          tether.addColorStop(0, `rgba(${player.absorbRgb}, ${(player.absorbFlash * 0.92).toFixed(3)})`);
+          tether.addColorStop(1, `rgba(255, 255, 255, ${(player.absorbFlash * 0.85).toFixed(3)})`);
+          ctx.strokeStyle = tether;
+          ctx.lineWidth = 2.6 * player.absorbFlash;
+          ctx.beginPath();
+          ctx.moveTo(sr, 0);
+          ctx.lineTo(0, 0);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.restore();
+      }
+
+      // Subtle compact curved stored-energy arc beneath the player when charged or shielding.
+      if (player.storedEnergy > 0 || player.shieldBlend > 0.05) {
+        const arcR = player.shieldActive || player.shieldBlend > 0.2 ? player.shieldRadius + 7 : r + 10;
+        const span = Math.PI * 0.58;
+        const start = Math.PI * 0.5 - span * 0.5;
+        const end = start + span * energyRatio;
+
+        ctx.save();
+        ctx.translate(player.x, player.y);
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+        ctx.beginPath();
+        ctx.arc(0, 0, arcR, start, start + span);
+        ctx.stroke();
+
+        if (energyRatio > 0) {
+          ctx.strokeStyle = energyRatio >= 1 ? '#fde047' : '#2dd4bf';
+          ctx.shadowColor = energyRatio >= 1 ? 'rgba(253, 224, 71, 0.85)' : 'rgba(45, 212, 191, 0.8)';
+          ctx.shadowBlur = 8;
+          ctx.beginPath();
+          ctx.arc(0, 0, arcR, start, end);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
       // Optional collision hitbox visualization (toggle via window.ProjectileAbsorb.setDebugHitbox).
       if (player.hitFlash > 0.04) {
         ctx.save();
@@ -1097,6 +1284,13 @@
         ctx.beginPath();
         ctx.arc(box.x, box.y, box.radius, 0, Math.PI * 2);
         ctx.stroke();
+
+        if (player.shieldActive) {
+          ctx.strokeStyle = 'rgba(45, 212, 191, 0.95)';
+          ctx.beginPath();
+          ctx.arc(box.x, box.y, player.shieldRadius, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.restore();
       }
     },
@@ -1741,9 +1935,56 @@
     clear(state) {
       state.vfx.particles.length = 0;
       state.vfx.rings.length = 0;
+      state.vfx.texts.length = 0;
       state.vfx.shakeIntensity = 0;
       state.vfx.shakeX = 0;
       state.vfx.shakeY = 0;
+    },
+
+    spawnText(state, x, y, text, color = '#67e8f9') {
+      state.vfx.texts.push({
+        x,
+        y,
+        text,
+        color,
+        age: 0,
+        duration: 0.72,
+      });
+    },
+
+    projectileAbsorbed(state, impactX, impactY, targetX, targetY, rgb, energyGain) {
+      // Bright expanding energy rings at the shield intercept point.
+      this.spawnRing(state, impactX, impactY, 4, 28, rgb, 0.24, 2.2);
+      this.spawnRing(state, targetX, targetY, 10, 48, '45, 212, 191', 0.3, 1.8);
+
+      // Inward energy sparks siphoning from the intercept point straight into the player core.
+      const particles = state.vfx.particles;
+      for (let i = 0; i < 10; i += 1) {
+        if (particles.length >= CONFIG.vfx.maxParticles) {
+          particles.shift();
+        }
+        const jitterX = (Math.random() - 0.5) * 14;
+        const jitterY = (Math.random() - 0.5) * 14;
+        const sx = impactX + jitterX;
+        const sy = impactY + jitterY;
+        const dx = targetX - sx;
+        const dy = targetY - sy;
+        const speed = 2.8 + Math.random() * 1.9;
+        particles.push({
+          x: sx,
+          y: sy,
+          vx: dx * speed,
+          vy: dy * speed,
+          size: 2 + Math.random() * 2.2,
+          age: 0,
+          life: 0.26 + Math.random() * 0.14,
+          rgb: i % 3 === 0 ? '240, 249, 255' : rgb,
+        });
+      }
+
+      // Outer sparkle scatter right on the shield surface.
+      this.spawnBurst(state, impactX, impactY, rgb, 6, 45, 135, 0, Math.PI * 2, 0.28);
+      this.spawnText(state, impactX, impactY - 12, `+${energyGain} EN`, '#5eead4');
     },
 
     addShake(state, amount) {
@@ -1809,7 +2050,7 @@
     },
 
     update(state, dt) {
-      const { particles, rings } = state.vfx;
+      const { particles, rings, texts } = state.vfx;
 
       for (let i = particles.length - 1; i >= 0; i -= 1) {
         const p = particles[i];
@@ -1832,6 +2073,16 @@
         }
       }
 
+      for (let i = texts.length - 1; i >= 0; i -= 1) {
+        const txt = texts[i];
+        txt.age += dt;
+        if (txt.age >= txt.duration) {
+          texts.splice(i, 1);
+          continue;
+        }
+        txt.y -= 42 * dt;
+      }
+
       if (state.vfx.shakeIntensity > 0.05) {
         const s = state.vfx.shakeIntensity;
         state.vfx.shakeX = (Math.random() - 0.5) * 2 * s;
@@ -1850,8 +2101,8 @@
    */
   const VfxRenderer = {
     render(ctx, state) {
-      const { particles, rings } = state.vfx;
-      if (!particles.length && !rings.length) return;
+      const { particles, rings, texts } = state.vfx;
+      if (!particles.length && !rings.length && !texts.length) return;
 
       ctx.save();
       for (let i = 0; i < rings.length; i += 1) {
@@ -1874,6 +2125,21 @@
         ctx.arc(p.x, p.y, p.size * (0.45 + 0.55 * alpha), 0, Math.PI * 2);
         ctx.fillStyle = `rgba(${p.rgb}, ${alpha.toFixed(3)})`;
         ctx.fill();
+      }
+
+      if (texts.length) {
+        ctx.font = '700 11px ui-monospace, "Cascadia Code", Menlo, Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (let i = 0; i < texts.length; i += 1) {
+          const txt = texts[i];
+          const alpha = 1 - txt.age / txt.duration;
+          ctx.globalAlpha = Math.max(0, alpha);
+          ctx.fillStyle = txt.color;
+          ctx.shadowColor = txt.color;
+          ctx.shadowBlur = 8;
+          ctx.fillText(txt.text, txt.x, txt.y);
+        }
       }
       ctx.restore();
     },
@@ -1913,6 +2179,7 @@
         radius,
         accent: options.accent || '#38bdf8',
         accentRgb: options.accentRgb || '56, 189, 248',
+        energyValue: options.energyValue ?? 10,
         age: 0,
         maxLifetime: options.maxLifetime || CONFIG.projectiles.maxLifetime,
         bouncesLeft: options.bouncesLeft ?? 0,
@@ -1959,6 +2226,7 @@
             accent: type.accent,
             accentRgb: type.accentRgb,
             bouncesLeft: type.projectileBounces,
+            energyValue: type.energyValue,
           });
         }
         return;
@@ -1975,6 +2243,7 @@
         accent: type.accent,
         accentRgb: type.accentRgb,
         bouncesLeft: type.projectileBounces,
+        energyValue: type.energyValue,
       });
     },
 
@@ -2022,7 +2291,26 @@
         p.x += p.vx * dt;
         p.y += p.vy * dt;
 
-        // 1. Accurate swept collision against the player hitbox (prevents tunneling).
+        // 1a. Absorption Shield check (ONLY allowed while SPACE shield is active).
+        if (player.shieldActive) {
+          const shieldHit = Collision.segmentIntersectsCircle(
+            p.prevX,
+            p.prevY,
+            p.x,
+            p.y,
+            player.x,
+            player.y,
+            player.shieldRadius + p.radius
+          );
+
+          if (shieldHit.hit) {
+            PlayerSystem.absorbProjectile(state, p, shieldHit.pointX, shieldHit.pointY);
+            projectiles.splice(i, 1);
+            continue;
+          }
+        }
+
+        // 1b. Direct player hitbox collision (when shield is inactive).
         const hitTest = Collision.segmentIntersectsCircle(
           p.prevX,
           p.prevY,
@@ -2664,14 +2952,61 @@
       ctx.textAlign = 'left';
       ctx.fillText(dimsLabel, x + 18, y + height - 12);
 
-      if (!state.player.hasMoved && width >= 440) {
-        ctx.textAlign = 'center';
-        ctx.fillStyle = `rgba(${state.selectedLevel.accentRgb}, 0.65)`;
-        ctx.fillText('WASD / ARROWS TO MOVE', centerX, y + height - 12);
+      // Compact live Energy gauge along the top-left inner edge of the arena.
+      const { player } = state;
+      const energyRatio = player.maxEnergy > 0 ? Math.min(1, player.storedEnergy / player.maxEnergy) : 0;
+      const barW = Math.min(168, Math.max(108, width * 0.2));
+      const barH = 7;
+      const barX = x + 18;
+      const barY = y + 20;
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = player.shieldActive ? '#5eead4' : 'rgba(226, 232, 240, 0.8)';
+      ctx.fillText(
+        `ENERGY ${Math.round(player.storedEnergy)}/${player.maxEnergy}${player.shieldActive ? ' · SHIELD' : ''}`,
+        barX,
+        barY - 4
+      );
+
+      ctx.fillStyle = 'rgba(4, 9, 20, 0.8)';
+      ctx.beginPath();
+      ctx.roundRect(barX - 1, barY - 1, barW + 2, barH + 2, 4);
+      ctx.fill();
+      ctx.strokeStyle = player.shieldActive ? 'rgba(45, 212, 191, 0.78)' : `rgba(${state.selectedLevel.accentRgb}, 0.36)`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      if (energyRatio > 0) {
+        const fillGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+        if (energyRatio >= 1) {
+          fillGrad.addColorStop(0, '#2dd4bf');
+          fillGrad.addColorStop(1, '#fde047');
+        } else {
+          fillGrad.addColorStop(0, '#38bdf8');
+          fillGrad.addColorStop(1, '#2dd4bf');
+        }
+        ctx.fillStyle = fillGrad;
+        ctx.beginPath();
+        ctx.roundRect(barX, barY, barW * energyRatio, barH, 3);
+        ctx.fill();
       }
 
-      const loopLabel = `HOSTILES ${state.enemies.length} · SHOTS ${state.projectiles.length} · HITS ${state.player.hitsTaken}`;
+      if (width >= 480) {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        if (!player.hasMoved) {
+          ctx.fillStyle = `rgba(${state.selectedLevel.accentRgb}, 0.65)`;
+          ctx.fillText('WASD / ARROWS MOVE · HOLD SPACE SHIELD', centerX, y + height - 12);
+        } else if (!player.hasAbsorbed) {
+          ctx.fillStyle = 'rgba(45, 212, 191, 0.78)';
+          ctx.fillText('HOLD SPACE TO ABSORB PROJECTILES', centerX, y + height - 12);
+        }
+      }
+
+      const loopLabel = `ABSORBED ${player.absorbedCount} · HOSTILES ${state.enemies.length} · HITS ${player.hitsTaken}`;
       ctx.textAlign = 'right';
+      ctx.textBaseline = 'bottom';
       ctx.fillStyle = CONFIG.palette.textMuted;
       ctx.fillText(loopLabel, x + width - 18, y + height - 12);
       ctx.restore();
@@ -3113,6 +3448,12 @@
         list: () => engine.state.projectiles.map((p) => ({ ...p, trail: p.trail.slice() })),
         clear: () => ProjectileSystem.clear(engine.state),
         spawn: (options) => ProjectileSystem.spawn(engine.state, options),
+      }),
+      player: Object.freeze({
+        getState: () => ({ ...engine.state.player }),
+        setShield: (active) => {
+          engine.input.keys.shield = Boolean(active);
+        },
       }),
       setDebugHitbox(enabled) {
         engine.state.player.debugHitbox = Boolean(enabled);
