@@ -32,7 +32,8 @@
       name: 'Shifting Arena',
       difficulty: 'Hard',
       rating: 3,
-      timeLimit: 105,
+      timeLimit: 75,
+      countdownChallenge: true,
       shiftingArena: true,
       aggressive: true,
       multiPatterns: true,
@@ -2108,6 +2109,16 @@
           this.finalizeVictoryBonuses(state);
           state.combatStatus = 'victory';
           state.outcomeTimer = 0.85;
+          // Freeze timer clearly on completion.
+          if (state.selectedLevel.countdownChallenge) {
+            VfxSystem.spawnText(
+              state,
+              state.arena.centerX,
+              state.arena.centerY,
+              `TIMER STOPPED · ${state.timeRemaining.toFixed(1)}s`,
+              '#fde047'
+            );
+          }
         }
 
         return { id: enemyId, hp: 0, defeated: true, scoreAwarded: points };
@@ -4368,8 +4379,20 @@
       VfxRenderer.render(ctx, state);
       ctx.restore();
 
-      // Subtle screen-edge red damage flash vignette when the player takes damage.
-      if (state.damageVignette > 0.02) {
+      // Subtle screen-edge red damage flash vignette (plus pulsing low-time tension during final 10s).
+      let edgeRed = state.damageVignette * 0.44;
+      if (
+        state.view === 'arena' &&
+        state.selectedLevel.countdownChallenge &&
+        state.combatStatus === 'playing' &&
+        state.timeRemaining <= 10 &&
+        state.timeRemaining > 0
+      ) {
+        const urgentPulse = 0.5 + 0.5 * Math.sin(state.elapsed * 9);
+        edgeRed = Math.max(edgeRed, 0.12 + urgentPulse * 0.16);
+      }
+
+      if (edgeRed > 0.02) {
         const vig = ctx.createRadialGradient(
           width * 0.5,
           height * 0.5,
@@ -4379,7 +4402,7 @@
           Math.max(width, height) * 0.72
         );
         vig.addColorStop(0, 'rgba(239, 68, 68, 0)');
-        vig.addColorStop(1, `rgba(239, 68, 68, ${(state.damageVignette * 0.44).toFixed(3)})`);
+        vig.addColorStop(1, `rgba(239, 68, 68, ${edgeRed.toFixed(3)})`);
         ctx.fillStyle = vig;
         ctx.fillRect(0, 0, width, height);
       }
@@ -4425,15 +4448,18 @@
       ProjectileSystem.update(state, dt);
       VfxSystem.update(state, dt);
 
-      // Update countdown timer during active combat.
+      // Update countdown timer strictly during active combat (stops on victory or defeat).
       if (state.view === 'arena' && state.combatStatus === 'playing') {
         state.timeRemaining = Math.max(0, state.timeRemaining - dt);
         if (state.timeRemaining <= 0) {
+          state.timeRemaining = 0;
           state.combatStatus = 'defeat';
           state.defeatReason = 'timeout';
-          state.outcomeTimer = 0.55;
-          VfxSystem.spawnText(state, state.arena.centerX, state.arena.centerY, 'TIME UP', '#fb7185');
-          VfxSystem.addShake(state, 6);
+          state.outcomeTimer = 0.72;
+          input.setEnabled(false);
+          VfxSystem.spawnText(state, state.arena.centerX, state.arena.centerY, 'LEVEL FAILED', '#fb7185');
+          VfxSystem.spawnRing(state, state.arena.centerX, state.arena.centerY, 18, state.arena.minDimension * 0.45, '248, 113, 113', 0.55, 3.2);
+          VfxSystem.addShake(state, 7);
         }
       }
     },
@@ -4455,6 +4481,11 @@
         menuPanel: document.getElementById('menu-panel'),
         arenaHeader: document.getElementById('arena-header'),
         controlsDock: document.getElementById('controls-dock'),
+        challengeTimer: document.getElementById('challenge-timer'),
+        challengeKicker: document.getElementById('challenge-kicker'),
+        challengeStatus: document.getElementById('challenge-status'),
+        challengeClock: document.getElementById('challenge-clock'),
+        challengeBarFill: document.getElementById('challenge-bar-fill'),
         tutorialBanner: document.getElementById('tutorial-banner'),
         tutorialStepLabel: document.getElementById('tutorial-step-label'),
         tutorialMessage: document.getElementById('tutorial-message'),
@@ -4588,9 +4619,21 @@
         this.elements.hudTimerBox.classList.toggle('is-critical', isCritical);
       }
       if (this.elements.hudTimerState) {
+        const isStopped = state.combatStatus === 'victory' || (state.combatStatus === 'ended' && state.defeatReason === null);
         this.elements.hudTimerState.textContent =
-          totalSec === 0 ? 'TIME UP' : isCritical ? 'CRITICAL' : isWarning ? 'HURRY' : 'ACTIVE';
+          totalSec === 0
+            ? 'FAILED'
+            : isStopped && state.player.alive
+            ? 'STOPPED'
+            : isCritical
+            ? 'CRITICAL'
+            : isWarning
+            ? 'HURRY'
+            : 'ACTIVE';
       }
+
+      // Prominent Level 2 Countdown Challenge Banner (tenths-of-a-second clock + draining bar).
+      this.syncChallengeTimer(state);
 
       // Score & Best readout.
       if (this.elements.hudScoreValue) {
@@ -4636,6 +4679,59 @@
 
       this.syncTutorialBanner();
       this.syncEnergyHud(force);
+    }
+
+    syncChallengeTimer(state) {
+      const box = this.elements.challengeTimer;
+      if (!box) return;
+
+      const visible = state.view === 'arena' && Boolean(state.selectedLevel.countdownChallenge);
+      box.classList.toggle('is-hidden', !visible);
+      box.setAttribute('aria-hidden', String(!visible));
+      if (!visible) return;
+
+      const limit = Math.max(1, state.selectedLevel.timeLimit);
+      const rem = Math.max(0, state.timeRemaining);
+      const mins = Math.floor(rem / 60);
+      const secs = Math.floor(rem % 60);
+      const tenths = Math.floor((rem - Math.floor(rem)) * 10);
+      const formatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
+      const pct = Math.max(0, Math.min(100, (rem / limit) * 100));
+
+      const isCleared = state.combatStatus === 'victory' || (state.combatStatus === 'ended' && state.player.alive && state.enemies.length === 0);
+      const isFailed = state.defeatReason === 'timeout' || rem <= 0;
+      const isCritical = !isCleared && !isFailed && rem <= 10;
+      const isWarning = !isCleared && !isFailed && rem > 10 && rem <= 25;
+
+      box.classList.toggle('is-cleared', isCleared);
+      box.classList.toggle('is-failed', isFailed);
+      box.classList.toggle('is-critical', isCritical);
+      box.classList.toggle('is-warning', isWarning);
+
+      if (this.elements.challengeClock) {
+        this.elements.challengeClock.textContent = formatted;
+      }
+      if (this.elements.challengeBarFill) {
+        this.elements.challengeBarFill.style.width = `${pct.toFixed(1)}%`;
+      }
+      if (this.elements.challengeStatus) {
+        this.elements.challengeStatus.textContent = isCleared
+          ? 'STOPPED'
+          : isFailed
+          ? 'FAILED'
+          : isCritical
+          ? 'CRITICAL'
+          : isWarning
+          ? 'HURRY'
+          : 'ACTIVE';
+      }
+      if (this.elements.challengeKicker) {
+        this.elements.challengeKicker.textContent = isCleared
+          ? 'Timer Frozen · Cleared'
+          : isFailed
+          ? 'Time Expired'
+          : 'Countdown Challenge';
+      }
     }
 
     syncTutorialBanner() {
@@ -4761,24 +4857,24 @@
       if (this.elements.outcomeKicker) {
         this.elements.outcomeKicker.textContent = isVictory
           ? `Level ${curLevel.code} · ${curLevel.name}`
-          : `Level ${curLevel.code} Failed`;
+          : state.defeatReason === 'timeout'
+          ? `Level ${curLevel.code} · Time Expired`
+          : `Level ${curLevel.code} · ${curLevel.name}`;
       }
       if (this.elements.outcomeTitle) {
         this.elements.outcomeTitle.textContent = isVictory
           ? 'Level Complete'
-          : state.defeatReason === 'timeout'
-          ? 'Time Expired'
-          : 'Core Offline';
+          : 'Level Failed';
       }
       if (this.elements.outcomeSubtitle) {
         if (isVictory) {
           this.elements.outcomeSubtitle.textContent = nextLevel
-            ? `Objectives cleared. Ready for Level ${nextLevel.id}: ${nextLevel.name}!`
+            ? `Timer stopped at ${state.timeRemaining.toFixed(1)}s left. Ready for Level ${nextLevel.id}: ${nextLevel.name}!`
             : 'All sectors conquered. Peak containment achieved!';
         } else {
           this.elements.outcomeSubtitle.textContent =
             state.defeatReason === 'timeout'
-              ? 'Countdown reached zero before the level was cleared.'
+              ? 'Time ran out before all hostiles were cleared. Absorb and release faster to beat the clock!'
               : 'Hull integrity depleted. Reinitialize to try again.';
         }
       }
@@ -5062,6 +5158,8 @@
       this.elements.controlsDock?.setAttribute('aria-hidden', 'true');
       this.elements.tutorialBanner?.classList.add('is-hidden');
       this.elements.tutorialBanner?.setAttribute('aria-hidden', 'true');
+      this.elements.challengeTimer?.classList.add('is-hidden');
+      this.elements.challengeTimer?.setAttribute('aria-hidden', 'true');
       this.lastTutorialStep = -1;
 
       this.elements.menuOverlay?.classList.add('is-open');
